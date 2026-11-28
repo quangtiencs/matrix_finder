@@ -204,6 +204,9 @@ pub struct TermSession {
     pub profile: Option<String>,
     /// The ANSI colours it was last drawn with (terminal programs can ask for them).
     ansi: &'static [u32; 16],
+    /// Its text, background and cursor colours as last drawn (asked for too: OSC 10, 11
+    /// and 12, how Neovim, bat or delta tell a light terminal from a dark one).
+    named: [Color32; 3],
     url_re: regex::Regex,
     cells: Vec<VCell>,
     links: Vec<LinkSpan>,
@@ -325,6 +328,7 @@ impl TermSession {
             theme: None,
             profile: None,
             ansi: &DARK_ANSI,
+            named: [Color32::from_rgb(0xcd, 0xd6, 0xf4), Color32::from_rgb(0x1e, 0x1e, 0x2e), Color32::from_rgb(0x89, 0xb4, 0xfa)],
             url_re: regex::Regex::new(r#"(?:https?|ftp|file)://[^\s<>"'`\x00-\x1f]+|www\.[A-Za-z0-9-]+\.[^\s<>"'`\x00-\x1f]+"#).unwrap(),
             cells: Vec::new(),
             links: Vec::new(),
@@ -573,7 +577,11 @@ impl TermSession {
                 // clipboard often holds a password. Copying to it is fine.
                 TEvent::ClipboardLoad(..) => {}
                 TEvent::ColorRequest(i, f) => {
-                    let c = palette_color(i, self.ansi);
+                    // 256, 257, 258: alacritty's foreground, background and cursor.
+                    let c = match i {
+                        256..=258 => self.named[i - 256],
+                        _ => palette_color(i, self.ansi),
+                    };
                     self.write(f(Rgb { r: c.r(), g: c.g(), b: c.b() }).into_bytes());
                 }
                 TEvent::PtyWrite(s) => self.write(s.into_bytes()),
@@ -633,6 +641,7 @@ impl TermSession {
         let resp = ui.interact(rect, self.id, Sense::click_and_drag());
         let pal = Palette::new(th);
         self.ansi = pal.ansi;
+        self.named = [pal.fg, pal.bg, pal.cursor];
         // Square at the top (the info bar is above), rounded like the window below.
         let r = o.radius.clamp(0.0, 255.0) as u8;
         let corners = egui::CornerRadius { nw: 0, ne: 0, sw: r, se: r };
@@ -1551,8 +1560,7 @@ fn link_target(url: &str) -> Option<LinkTarget> {
     match scheme.as_str() {
         "http" | "https" | "mailto" => Some(LinkTarget::Web),
         "file" => {
-            let rest = url.strip_prefix("file://").or_else(|| url.strip_prefix("FILE://"))?;
-            let path = PathBuf::from(rest.trim_start_matches("localhost"));
+            let path = file_url_path(url)?;
             if path.is_dir() {
                 Some(LinkTarget::Folder(path))
             } else {
@@ -1560,6 +1568,58 @@ fn link_target(url: &str) -> Option<LinkTarget> {
             }
         }
         _ => None,
+    }
+}
+
+/// The local path of a `file://` link: `file:///p`, `file://localhost/p` or, as `ls
+/// --hyperlink`, eza and ripgrep write them, `file://<this computer's name>/p`, with
+/// `%20` and the like decoded. A link to another computer has none.
+fn file_url_path(url: &str) -> Option<PathBuf> {
+    let rest = url.get(..7).filter(|s| s.eq_ignore_ascii_case("file://")).map(|_| &url[7..])?;
+    let (host, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => return None,
+    };
+    let local = host.is_empty()
+        || host.eq_ignore_ascii_case("localhost")
+        || this_host().is_some_and(|h| {
+            // `name` or `name.local` / `name.example.org` for the same computer.
+            let short = |s: &str| s.split('.').next().unwrap_or(s).to_ascii_lowercase();
+            short(host) == short(&h)
+        });
+    if !local {
+        return None;
+    }
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    let bytes = crate::util::percent_decode(path.as_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+    }
+    #[cfg(not(unix))]
+    {
+        // `file:///C:/x` on Windows.
+        let s = String::from_utf8(bytes).ok()?;
+        Some(PathBuf::from(s.strip_prefix('/').filter(|p| p.get(1..2) == Some(":")).unwrap_or(&s)))
+    }
+}
+
+/// This computer's name, as `file://` links from it give it.
+fn this_host() -> Option<String> {
+    #[cfg(unix)]
+    {
+        let mut buf = [0u8; 256];
+        // SAFETY: the buffer is writable for its length; the name ends at its first NUL.
+        if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        String::from_utf8(buf[..end].to_vec()).ok().filter(|h| !h.is_empty())
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::var("COMPUTERNAME").ok()
     }
 }
 
@@ -2110,6 +2170,16 @@ mod tests {
         // A file (a script, an app) is never opened: its folder is shown.
         let script = tmp.join("matrix-finder-link-test.command");
         assert_eq!(link_target(&format!("file://{}", script.display())), Some(LinkTarget::Folder(tmp.clone())));
+        // As `ls --hyperlink` and eza write them: this computer's name, `%20` for spaces.
+        let spaced = tmp.join("a b");
+        std::fs::create_dir_all(&spaced).unwrap();
+        let escaped = spaced.to_string_lossy().replace(' ', "%20");
+        if let Some(host) = this_host() {
+            assert_eq!(link_target(&format!("file://{host}{escaped}")), Some(LinkTarget::Folder(spaced.clone())));
+        }
+        assert_eq!(link_target(&format!("file://localhost{escaped}")), Some(LinkTarget::Folder(spaced.clone())));
+        assert_eq!(link_target(&format!("file://some-other-computer{escaped}")), None, "not on this computer");
+        assert_eq!(crate::util::percent_decode(b"a%2Fb%zz%4"), b"a/b%zz%4");
         assert!(is_typeable("cd '/tmp/a b'"));
         assert!(!is_typeable("cd '/tmp/x\u{3}touch PWN #'"));
         assert!(!is_typeable("cd '/tmp/x\ny'"));

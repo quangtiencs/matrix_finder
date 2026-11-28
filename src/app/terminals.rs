@@ -97,11 +97,13 @@ impl App {
         if r.restart {
             let tab = self.panes[side].tab();
             if let Some(term) = &tab.term {
-                let (dir, argv, th, startup) = (term.cwd.clone(), term.argv.clone(), term.theme, term.startup.clone());
+                let (dir, argv, th, startup, profile) = (term.cwd.clone(), term.argv.clone(), term.theme, term.startup.clone(), term.profile.clone());
                 let dir = if dir.is_dir() { dir } else { dirs::home_dir().unwrap_or_default() };
                 match TermSession::spawn(&self.egui_ctx, &dir, argv, self.cfg.term_scrollback) {
                     Ok(mut s) => {
                         s.theme = th;
+                        // Still its profile's: later changes to it reach this terminal.
+                        s.profile = profile;
                         s.run_at_start(startup);
                         self.panes[side].tab_mut().term = Some(Box::new(s));
                     }
