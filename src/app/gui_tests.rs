@@ -1166,6 +1166,10 @@ fn terminal_close_asks_while_a_program_runs() {
     let live = h.state().live;
     h.state_mut().request_close_tabs(&[live]);
     assert!(matches!(&h.state().dialog, Some(Dialog::CloseTerminals { programs, .. }) if programs == &["sleep"]));
+    // A stray Enter does not stop it: closing takes a deliberate click.
+    key_press(&mut h, Key::Enter, None, Modifiers::NONE);
+    settle(&mut h, 2);
+    assert!(matches!(&h.state().dialog, Some(Dialog::CloseTerminals { .. })), "still asking");
     settle(&mut h, 2);
     h.get_by_label(&t("Cancel")).click_accesskit();
     settle(&mut h, 2);
@@ -3153,6 +3157,20 @@ fn shortcuts_can_be_changed_in_settings() {
     assert!(h.state().cfg.shortcuts.is_empty());
     assert!(Settings::load().shortcuts.is_empty());
     assert_eq!(shortcuts::active().keys(Action::Copy), shortcuts::defaults(Action::Copy, os));
+
+    // Waiting for a key ends with a click anywhere, or once Settings is not in front:
+    // the keys go where they are typed again, and nothing is bound.
+    h.state_mut().shortcut_capture = Some((Action::Move, None));
+    settle(&mut h, 2);
+    h.input_mut().events.push(Event::PointerButton { pos: pos2(5.0, 300.0), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    settle(&mut h, 2);
+    assert_eq!(h.state().shortcut_capture, None, "a click ends it");
+    h.state_mut().shortcut_capture = Some((Action::Move, None));
+    h.state_mut().open_settings(SettingsPage::Fonts);
+    settle(&mut h, 2);
+    press_chord(&mut h, "F12");
+    assert_eq!(h.state().shortcut_capture, None, "another page ends it");
+    assert_eq!(shortcuts::active().keys(Action::Move), shortcuts::defaults(Action::Move, os), "and binds nothing");
 }
 
 /// A protected ZIP from the outside in: the message, the password (a wrong one first), the content.
@@ -6128,8 +6146,12 @@ fn split_view_splits_the_focused_window() {
     let choose = |h: &mut Harness<'static, App>, label: &str| {
         h.get_by_label(&t("Split view")).click_accesskit();
         settle(h, 2);
-        // The menu's item (the windows' own close buttons are named by their tooltip).
-        h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.contains(label))).click_accesskit();
+        // The menu's item: below the windows' title rows, whose close buttons are named
+        // "Close window" too.
+        h.query_all_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.contains(label)))
+            .max_by(|a, b| a.rect().center().y.total_cmp(&b.rect().center().y))
+            .expect("the menu item")
+            .click_accesskit();
         settle(h, 4);
     };
     if let Ok(out) = std::env::var("MATRIX_FINDER_SAMPLES_OUT") {
