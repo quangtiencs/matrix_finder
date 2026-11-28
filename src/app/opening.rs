@@ -224,10 +224,16 @@ impl App {
         }
     }
 
+    /// What a preview shows: the item, with its size and date, so that a file saved again
+    /// (renamed into place by its app) is shown anew.
+    fn preview_key(&self, loc: &Location, e: &Entry) -> String {
+        format!("{}|{}|{}|{:?}", loc.display(|id| self.remote_label(id)), e.name, e.size, e.modified)
+    }
+
     pub(super) fn preview_for_cursor(&self, side: usize) -> Option<Preview> {
         let tab = self.panes[side].tab();
         let e = tab.cursor_entry()?.clone();
-        let key = format!("{}|{}", tab.loc.display(|id| self.remote_label(id)), e.name);
+        let key = self.preview_key(&tab.loc, &e);
         let syntax = self.theme.syntax;
         if e.is_parent {
             return Some(Preview::info(key, "..".into(), t("Parent folder")));
@@ -318,7 +324,7 @@ impl App {
         let a = self.active;
         let want_key = {
             let tab = self.panes[a].tab();
-            tab.cursor_entry().map(|e| format!("{}|{}", tab.loc.display(|id| self.remote_label(id)), e.name))
+            tab.cursor_entry().map(|e| self.preview_key(&tab.loc, e))
         };
         if want_key.is_some() && self.quick.as_ref().map(|q| Some(&q.key)) != Some(want_key.as_ref()) {
             self.quick = self.preview_for_cursor(a);
@@ -447,7 +453,8 @@ fn archive_summary(path: &Path, cancel: &crate::preview::media::Cancel) -> Strin
         Err(e) if archive::is_password_error(&e) => format!("🔒 {}\n\n{}", t("Password protected"), t("Press Enter to enter the password.")),
         Ok((entries, cut)) => {
             let files = entries.iter().filter(|e| !e.is_dir).count();
-            let total: u64 = entries.iter().map(|e| e.size).sum();
+            // Sizes the archive claims: added without running past the top.
+            let total: u64 = entries.iter().fold(0u64, |s, e| s.saturating_add(e.size));
             let packed = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
             let ratio = if total > 0 && !cut { format!(" ({:.0}%)", packed as f64 * 100.0 / total as f64) } else { String::new() };
             let more = if cut { "+" } else { "" };
@@ -510,7 +517,9 @@ pub(super) fn link_place(url: &str) -> Option<String> {
         let to = rest.split(['?', '#']).next().unwrap_or_default();
         return (!to.is_empty()).then(|| to.to_string());
     }
-    let authority = rest.strip_prefix("//")?.split(['/', '?', '#']).next().unwrap_or_default();
+    // Browsers end the host at a backslash too: `https://evil.example\@github.com/`
+    // opens evil.example.
+    let authority = rest.strip_prefix("//")?.split(['/', '\\', '?', '#']).next().unwrap_or_default();
     let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
@@ -523,6 +532,7 @@ mod link_tests {
     fn link_places() {
         assert_eq!(link_place("https://Example.com/a?b#c").as_deref(), Some("example.com"));
         assert_eq!(link_place("https://google.com@evil.example:8080/x").as_deref(), Some("evil.example:8080"));
+        assert_eq!(link_place("https://evil.example\\@github.com/").as_deref(), Some("evil.example"), "ends at a backslash, as in browsers");
         assert_eq!(link_place("mailto:a@b.c?subject=x").as_deref(), Some("a@b.c"));
         assert_eq!(link_place("https://"), None);
         assert!(is_web_link("HTTPS://x.y") && is_web_link("http://x.y"));

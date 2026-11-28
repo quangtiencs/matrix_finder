@@ -600,7 +600,8 @@ pub fn children(all: &[ArchEntry], inner: &str) -> Vec<Entry> {
                 let ent = map.entry(dir.to_string()).or_insert_with(|| Entry::new(dir.to_string(), true, 0, None));
                 ent.is_dir = true;
                 if !e.is_dir {
-                    ent.size += e.size;
+                    // Sizes come from the archive and can be anything: never past the top.
+                    ent.size = ent.size.saturating_add(e.size);
                 }
             }
             None => {
@@ -1066,9 +1067,15 @@ pub fn read_entry(path: &Path, inner: &str, max: usize) -> Res<Vec<u8>> {
     match fmt {
         ArchiveFormat::Zip => {
             let mut z = zip::ZipArchive::new(BufReader::new(File::open(path).map_err(es)?)).map_err(es)?;
+            // Found as the listing names it: `./a.txt` or `/x.txt` in the archive is listed
+            // as `a.txt` and `x.txt`.
+            let index = z
+                .index_for_name(inner)
+                .or_else(|| (0..z.len()).find(|&i| z.by_index_raw(i).ok().and_then(|f| f.enclosed_name()).is_some_and(|n| norm(&n.to_string_lossy()) == inner)))
+                .ok_or_else(|| zip_err(zip::result::ZipError::FileNotFound))?;
             let mut f = match password_for(path) {
-                Some(p) => z.by_name_decrypt(inner, p.as_bytes()),
-                None => z.by_name(inner),
+                Some(p) => z.by_index_decrypt(index, p.as_bytes()),
+                None => z.by_index(index),
             }
             .map_err(zip_err)?;
             if !f.encrypted() {
@@ -1634,6 +1641,20 @@ mod tests {
             }
         }
         b.finish().unwrap();
+    }
+
+    /// An entry listed under a cleaned-up name (`./a.txt` as `a.txt`) can be read by it.
+    #[test]
+    fn zip_entries_read_by_their_listed_name() {
+        let d = tmpdir("zip-dot");
+        let path = d.join("dot.zip");
+        let mut z = zip::ZipWriter::new(File::create(&path).unwrap());
+        z.start_file("./a.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(b"hello").unwrap();
+        z.finish().unwrap();
+        let names: Vec<String> = list(&path).unwrap().into_iter().map(|e| e.path).collect();
+        assert_eq!(names, ["a.txt"]);
+        assert_eq!(read_entry(&path, "a.txt", 1024).unwrap(), b"hello");
     }
 
     /// Two names that differ only in case both come out, also with Overwrite on a disk

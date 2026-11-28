@@ -869,9 +869,13 @@ impl App {
                 // Copy / Move needs a destination first (none is filled in for the user).
                 let ready = !matches!(&dialog, Dialog::Transfer { dst, .. } if dst.trim().is_empty());
                 let ok = ui.add_enabled(ready, egui::Button::new(RichText::new(ok_label).color(fg).strong()).fill(fill).min_size(egui::vec2(96.0, 30.0)));
-                // Trusting a server, deleting for good and replacing the settings take a
-                // deliberate click (or Enter on that button, tabbed to), never a stray Enter.
-                let deliberate = matches!(dialog, Dialog::TrustHostKey { .. } | Dialog::Delete { trash: false, .. } | Dialog::ImportSettings { .. });
+                // Trusting a server, deleting for good, replacing the settings and stopping
+                // running programs take a deliberate click (or Enter on that button, tabbed
+                // to), never a stray Enter.
+                let deliberate = matches!(
+                    dialog,
+                    Dialog::TrustHostKey { .. } | Dialog::Delete { trash: false, .. } | Dialog::ImportSettings { .. } | Dialog::CloseTerminals { .. }
+                );
                 let enter_confirms = enter && enter_free && !deliberate && ready;
                 if ok.clicked() || enter_confirms {
                     confirmed = true;

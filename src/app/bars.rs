@@ -25,7 +25,7 @@ impl App {
                     ui.close_kind(egui::UiKind::Menu);
                 }
                 ui.separator();
-                if ui.button(format!("{}\tF7", t("New folder…"))).clicked() {
+                if ui.button(format!("{}\t{}", t("New folder…"), hint(Action::NewFolder))).clicked() {
                     self.run_cmd(Cmd::NewFolder);
                     ui.close_kind(egui::UiKind::Menu);
                 }
@@ -85,7 +85,6 @@ impl App {
                     (Cmd::Rename, t("Rename"), hint(Action::Rename)),
                     (Cmd::BatchRename, t("Batch rename…"), hint(Action::BatchRename)),
                     (Cmd::Checksum, t("Checksum: create / verify…"), hint(Action::Checksum)),
-                    (Cmd::Checksum, t("Checksum…"), hint(Action::Checksum)),
                     (Cmd::Delete, t("Delete"), hint(Action::Delete)),
                     (Cmd::Pack, t("Compress…"), hint(Action::Compress)),
                     (Cmd::ExtractOther, t("Extract to other panel"), hint(Action::ExtractOther)),

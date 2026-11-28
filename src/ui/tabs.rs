@@ -1037,7 +1037,8 @@ fn tab_menu(ui: &mut egui::Ui, strip: &mut Strip, info: &[TabInfo], i: usize, c:
         ui.close_kind(egui::UiKind::Menu);
     }
     if i + 1 < strip.tabs.len() && ui.button(t("Close tabs to the right")).clicked() {
-        let uids = strip.tabs[i + 1..].iter().map(|t| t.uid).collect();
+        // Pinned tabs stay, as with "Close other tabs".
+        let uids = strip.tabs[i + 1..].iter().filter(|t| !t.pinned).map(|t| t.uid).collect();
         ev.push(TabEvent::Close(uids));
         ui.close_kind(egui::UiKind::Menu);
     }

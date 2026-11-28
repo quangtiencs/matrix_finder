@@ -114,8 +114,17 @@ impl App {
             }
         }
         if let Some((action, slot)) = self.shortcut_capture {
-            self.capture_shortcut(ctx, action, slot);
-            return;
+            // It waits only while the shortcuts page is in front: another window, tab or
+            // page, or a click anywhere, ends it (it took every key of the app before,
+            // typing into a terminal included, and bound the next one it could).
+            let in_front = self.settings_shown() && self.settings_page == SettingsPage::Shortcuts;
+            if !in_front || ctx.input(|i| i.pointer.any_pressed()) {
+                self.shortcut_capture = None;
+                self.shortcut_note = None;
+            } else {
+                self.capture_shortcut(ctx, action, slot);
+                return;
+            }
         }
         if self.esc_closes_window(ctx) {
             return;
@@ -207,8 +216,10 @@ impl App {
     /// Do what a shortcut stands for.
     pub(super) fn run_shortcut(&mut self, ctx: &egui::Context, action: Action) {
         let a = self.active;
-        // Disk usage and Settings windows have no file list.
-        if action.needs_file_list() && !self.panes[a].tab().is_files() {
+        // Disk usage and Settings windows have no file list; nor does a window in front
+        // that has the keyboard (the viewer, Help): Delete there must not delete the file
+        // behind it.
+        if action.needs_file_list() && (!self.panes[a].tab().is_files() || self.keys_to_window) {
             return;
         }
         match action {

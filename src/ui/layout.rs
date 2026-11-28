@@ -172,6 +172,9 @@ impl Layout {
         match self {
             Layout::Leaf(i) => panes.push((*i, area)),
             Layout::Split { horizontal, ratio, a, b } => {
+                // Within the range a drag gives, whatever an edited settings file says (a
+                // ratio past either end left a window and its divider out of reach).
+                let ratio = if ratio.is_finite() { ratio.clamp(0.12, 0.88) } else { 0.5 };
                 let (ra, rb, h) = if *horizontal {
                     let x = area.left() + (area.width() - gap) * ratio;
                     (
@@ -280,6 +283,17 @@ mod tests {
         let (mut panes, mut handles2) = (vec![], vec![]);
         l.arrange(area, 10.0, &mut panes, &mut handles2);
         assert!((handles2[0].rect.left() - 297.0).abs() < 1.0);
+        // A ratio from an edited settings file, past either end or not a number, still
+        // leaves every window and divider on screen.
+        for bad in [5.0, -1.0, f32::NAN] {
+            let mut odd = l.clone();
+            if let Layout::Split { ratio, .. } = &mut odd {
+                *ratio = bad;
+            }
+            let (mut p, mut h) = (vec![], vec![]);
+            odd.arrange(area, 10.0, &mut p, &mut h);
+            assert!(p.iter().all(|(_, r)| area.contains_rect(*r) && r.width() > 50.0), "{bad}: {p:?}");
+        }
 
         // Close pane 0: its sibling (3) takes the left column; indices shift down.
         assert!(l.remove(0));

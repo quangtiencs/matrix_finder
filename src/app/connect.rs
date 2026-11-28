@@ -3,25 +3,13 @@ use super::*;
 
 impl App {
     pub(super) fn open_connect_url(&mut self, url: &str) {
-        let (proto, rest) = if let Some(r) = url.strip_prefix("sftp://") {
-            (Protocol::Sftp, r)
-        } else if let Some(r) = url.strip_prefix("ftp://") {
-            (Protocol::Ftp, r)
-        } else {
+        let Some(u) = parse_server_url(url) else {
+            if url.starts_with("sftp://") || url.starts_with("ftp://") {
+                self.toast(format!("{}: {url}", t("Not a server address")), true);
+            }
             return;
         };
-        let (auth_host, path) = match rest.find('/') {
-            Some(i) => (&rest[..i], rest[i..].to_string()),
-            None => (rest, String::new()),
-        };
-        let (user, hostport) = match auth_host.rsplit_once('@') {
-            Some((u, h)) => (u.to_string(), h),
-            None => (String::new(), auth_host),
-        };
-        let (host, port) = match hostport.rsplit_once(':') {
-            Some((h, p)) => (h.to_string(), p.parse().unwrap_or(proto.default_port())),
-            None => (hostport.to_string(), proto.default_port()),
-        };
+        let ServerUrl { protocol: proto, user, password, host, port, path } = u;
         // Reuse a saved profile (key file) and this session's password when one matches.
         let profile = self
             .cfg
@@ -31,6 +19,10 @@ impl App {
             .cloned()
             .unwrap_or(ConnectionProfile { name: format!("{user}@{host}"), protocol: proto, host, port, user, ..Default::default() });
         let mut profile = remote::with_known_password(profile);
+        // A password in the link is used for this connection only (never saved).
+        if let Some(p) = password {
+            profile.password = p;
+        }
         profile.initial_path = path;
         self.show_dialog(Dialog::Connect { profile, save: false }, true);
     }
@@ -47,10 +39,18 @@ impl App {
             if stored.name.trim().is_empty() {
                 stored.name = format!("{}@{}", stored.user, stored.host);
             }
-            if let Some(existing) = self.cfg.connections.iter_mut().find(|c| c.name == stored.name) {
-                *existing = stored;
-            } else {
-                self.cfg.connections.push(stored);
+            let same_server = |c: &ConnectionProfile| c.protocol == stored.protocol && c.host == stored.host && c.port == stored.port && c.user == stored.user;
+            match self.cfg.connections.iter().position(|c| c.name == stored.name) {
+                // The saved one, connected to again (its key file or folder may have changed).
+                Some(i) if same_server(&self.cfg.connections[i]) => self.cfg.connections[i] = stored,
+                // Another server under that name: both are kept, the new one numbered (it
+                // replaced the other one, host, user and key file, without a word).
+                Some(_) => {
+                    let base = stored.name.clone();
+                    stored.name = (2..).map(|n| format!("{base} ({n})")).find(|n| !self.cfg.connections.iter().any(|c| &c.name == n)).unwrap_or(base);
+                    self.cfg.connections.push(stored);
+                }
+                None => self.cfg.connections.push(stored),
             }
             self.save_cfg();
         }
@@ -217,5 +217,77 @@ impl App {
             }
             self.drive_watch.refresh();
         }
+    }
+}
+
+/// A server link taken apart.
+#[derive(Debug, PartialEq)]
+struct ServerUrl {
+    protocol: Protocol,
+    user: String,
+    password: Option<String>,
+    host: String,
+    port: u16,
+    path: String,
+}
+
+/// `sftp://user:password@host:port/path` or `ftp://…`, with `%XX` escapes decoded and an
+/// IPv6 host in brackets (`[::1]:2222`). None when it is not one (a port that is not a
+/// number is refused, not replaced by the usual one).
+fn parse_server_url(url: &str) -> Option<ServerUrl> {
+    let decode = |s: &str| String::from_utf8_lossy(&crate::util::percent_decode(s.as_bytes())).into_owned();
+    let (protocol, rest) = if let Some(r) = url.strip_prefix("sftp://") {
+        (Protocol::Sftp, r)
+    } else if let Some(r) = url.strip_prefix("ftp://") {
+        (Protocol::Ftp, r)
+    } else {
+        return None;
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], decode(&rest[i..])),
+        None => (rest, String::new()),
+    };
+    let (userinfo, hostport) = match authority.rsplit_once('@') {
+        Some((u, h)) => (Some(u), h),
+        None => (None, authority),
+    };
+    let (user, password) = match userinfo {
+        Some(u) => match u.split_once(':') {
+            Some((name, pass)) => (decode(name), Some(decode(pass))),
+            None => (decode(u), None),
+        },
+        None => (String::new(), None),
+    };
+    let (host, port) = if let Some(v6) = hostport.strip_prefix('[') {
+        let (h, after) = v6.split_once(']')?;
+        (h.to_string(), after.strip_prefix(':'))
+    } else {
+        match hostport.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None => (hostport.to_string(), None),
+        }
+    };
+    let port = match port {
+        None | Some("") => protocol.default_port(),
+        Some(p) => p.parse().ok().filter(|&p: &u16| p > 0)?,
+    };
+    (!host.is_empty()).then_some(ServerUrl { protocol, user, password, host, port, path })
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::*;
+
+    #[test]
+    fn server_links() {
+        let u = parse_server_url("sftp://me:s%40cret@example.com:2222/My%20Docs").unwrap();
+        assert_eq!((u.user.as_str(), u.password.as_deref(), u.host.as_str(), u.port, u.path.as_str()), ("me", Some("s@cret"), "example.com", 2222, "/My Docs"));
+        let u = parse_server_url("sftp://[::1]:22/").unwrap();
+        assert_eq!((u.host.as_str(), u.port), ("::1", 22));
+        let u = parse_server_url("ftp://[fe80::1]").unwrap();
+        assert_eq!((u.host.as_str(), u.port, u.protocol), ("fe80::1", 21, Protocol::Ftp));
+        assert_eq!(parse_server_url("sftp://host:abc/").map(|u| u.port), None, "a bad port is refused");
+        assert!(parse_server_url("sftp:///x").is_none());
+        assert!(parse_server_url("https://x").is_none());
     }
 }

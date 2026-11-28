@@ -236,6 +236,9 @@ fn copy_stream(r: &mut dyn Read, w: &mut dyn Write, progress: ProgressFn, cancel
 
 // ---------------------------------------------------------------- FTP
 
+/// How long an FTP socket waits for the server before the command fails.
+const FTP_IO_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub struct FtpFs {
     ftp: suppaftp::FtpStream,
 }
@@ -244,7 +247,21 @@ impl FtpFs {
     pub fn connect(p: &ConnectionProfile) -> Res<Self> {
         use std::net::ToSocketAddrs;
         let addr = (p.host.as_str(), p.port).to_socket_addrs().map_err(es)?.next().ok_or("Cannot resolve host")?;
-        let mut ftp = suppaftp::FtpStream::connect_timeout(addr, Duration::from_secs(15)).map_err(es)?;
+        // Every socket has a time limit: a server that stops answering (Wi-Fi gone, a NAT
+        // timeout) ends a command with an error instead of keeping it waiting for good.
+        let timed = |s: std::net::TcpStream| -> std::io::Result<std::net::TcpStream> {
+            s.set_read_timeout(Some(FTP_IO_TIMEOUT))?;
+            s.set_write_timeout(Some(FTP_IO_TIMEOUT))?;
+            Ok(s)
+        };
+        let control = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(15)).and_then(timed).map_err(es)?;
+        let mut ftp = suppaftp::FtpStream::connect_with_stream(control).map_err(es)?.passive_stream_builder(move |a| {
+            std::net::TcpStream::connect_timeout(&a, Duration::from_secs(15)).and_then(timed).map_err(suppaftp::FtpError::ConnectionError)
+        });
+        // Passive data goes to the server's own address, not to the one it names: a server
+        // could point it at this computer or the local network (and one behind NAT names
+        // an address that cannot be reached), as curl and FileZilla do.
+        ftp.set_passive_nat_workaround(true);
         let user = if p.user.is_empty() { "anonymous" } else { p.user.as_str() };
         ftp.login(ftp_arg(user)?, ftp_arg(&p.password)?).map_err(es)?;
         ftp.transfer_type(suppaftp::types::FileType::Binary).map_err(es)?;
@@ -402,7 +419,17 @@ fn verify_host_key(sess: &ssh2::Session, host: &str, port: u16, trusted_key: Opt
             }
             let entry = if port == 22 { host.to_string() } else { format!("[{host}]:{port}") };
             own.add(&entry, key, "added by Matrix Finder", key_type.into()).map_err(es)?;
-            own.write_file(&app_file, KnownHostFileKind::OpenSSH).map_err(es)?;
+            // Written beside it, then renamed over it: libssh2 rewrites a file in place, and
+            // one cut short would forget every server trusted so far.
+            let tmp = app_file.with_file_name(format!(".known_hosts.{}.tmp", std::process::id()));
+            own.write_file(&tmp, KnownHostFileKind::OpenSSH).map_err(es)?;
+            if let Ok(f) = std::fs::File::open(&tmp) {
+                let _ = f.sync_all();
+            }
+            std::fs::rename(&tmp, &app_file).map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                es(e)
+            })?;
             Ok(())
         }
         CheckResult::NotFound => Err(ConnectError::UnknownHostKey { fingerprint }),

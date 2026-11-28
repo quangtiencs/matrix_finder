@@ -3312,7 +3312,7 @@ fn list_and_footer(ui: &mut egui::Ui, tab: &mut Tab, side: usize, c: &PaneUiCtx,
         // Only the marks the filter shows: the ones commands act on.
         let marked = tab.marked_shown();
         if !marked.is_empty() {
-            let size: u64 = marked.iter().map(|e| e.size).sum();
+            let size: u64 = marked.iter().fold(0u64, |s, e| s.saturating_add(e.size));
             s = format!("{} {} · {}   ·   {s}", marked.len(), t("selected"), human_size(size));
         }
         if !tab.filter.as_ref().map(|f| f.is_all()).unwrap_or(true) {
