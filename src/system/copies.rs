@@ -9,8 +9,14 @@ use std::path::{Path, PathBuf};
 /// Where the .deb and .rpm packages put the program.
 pub const PACKAGE_BIN: &str = "/usr/bin/matrix_finder";
 
-/// The raw address of the install script, for the command that removes its copy.
-const SCRIPT_URL: &str = "https://raw.githubusercontent.com/quangtiencs/matrix_finder/main/scripts/install.sh";
+// The raw address of the install script, for the command that removes its copy.
+use crate::system::update::SCRIPT_URL;
+
+/// The running program is the package's (Linux): upgraded by the package manager, and
+/// running the install script would put a second copy in front of it.
+pub fn running_package() -> bool {
+    cfg!(target_os = "linux") && std::env::current_exe().is_ok_and(|e| e == Path::new(PACKAGE_BIN))
+}
 
 /// The script's copy that is running, and the package's.
 #[derive(Debug, PartialEq)]

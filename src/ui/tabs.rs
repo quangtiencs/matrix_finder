@@ -787,7 +787,7 @@ fn group_chip(ui: &mut egui::Ui, strip: &mut Strip, gid: u32, c: &BarCtx, ev: &m
     resp.kept_context_menu(|ui| {
         ui.set_min_width(220.0);
         if let Some(gm) = strip.group_mut(gid) {
-            let r = ui.add(egui::TextEdit::singleline(&mut gm.name).hint_text(t("Name this group")).desired_width(200.0));
+            let r = ui.add(egui::TextEdit::singleline(&mut gm.name).hint_text(t("Name this group")).desired_width(200.0).margin(crate::ui::field_margin(ui)));
             // Focus the name field when the menu opens (the terminal keeps it otherwise).
             if ui.ctx().data_mut(|d| d.remove_temp::<bool>(focus_key)).unwrap_or(false) {
                 r.request_focus();
@@ -978,7 +978,7 @@ fn tab_menu(ui: &mut egui::Ui, strip: &mut Strip, info: &[TabInfo], i: usize, c:
         let tab = &mut strip.tabs[i];
         let mut name = tab.custom_title.clone().unwrap_or_default();
         let hint = info[i].default_title.clone();
-        if ui.add(egui::TextEdit::singleline(&mut name).hint_text(hint).desired_width(150.0)).changed() {
+        if ui.add(egui::TextEdit::singleline(&mut name).hint_text(hint).desired_width(150.0).margin(crate::ui::field_margin(ui))).changed() {
             tab.custom_title = (!name.trim().is_empty()).then_some(name);
         }
     });

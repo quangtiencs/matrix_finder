@@ -12,6 +12,14 @@ pub mod search;
 pub mod shortcuts;
 pub mod tabs;
 
+/// The inner margin of a one-line text field in a menu. Menus draw their rows with
+/// almost no padding, which a text field takes too: its text would touch its left edge
+/// and sit at the top. This is the margin a field has elsewhere (text centred, see
+/// `theme::center_text_fields`).
+pub fn field_margin(ui: &egui::Ui) -> egui::Margin {
+    ui.ctx().global_style().spacing.button_padding.into()
+}
+
 /// A popup below `widget`, at least as wide as it, open while `id` is (`egui::Popup::open_id`,
 /// `toggle_id`); `None` when it is closed. What egui's old `popup_below_widget` did.
 /// Above it when it does not fit below; never beside it (egui would try every side).

@@ -1201,6 +1201,20 @@ fn text_transfer(dark: bool) -> egui::epaint::FontColorTransferFunction {
     }
 }
 
+/// Centre the text of every text field. egui draws a field's text at the top of a box
+/// as tall as a button, so when a row of text and the padding are shorter than that, it
+/// sits high (and off the line of the labels and buttons beside it). The padding that
+/// fills the box exactly depends on the font and size chosen, so it is set from the
+/// fonts in use, before each frame (font changes take effect at the start of one).
+pub fn center_text_fields(ctx: &egui::Context) {
+    let style = ctx.global_style();
+    let row = ctx.fonts_mut(|f| f.row_height(&egui::TextStyle::Body.resolve(&style)));
+    let pad = ((style.spacing.interact_size.y - row) / 2.0).clamp(2.0, 8.0);
+    if (style.spacing.button_padding.y - pad).abs() > 0.01 {
+        ctx.all_styles_mut(|s| s.spacing.button_padding.y = pad);
+    }
+}
+
 pub fn apply(ctx: &egui::Context, t: &Theme) {
     use egui::{CornerRadius, FontFamily, FontId, Margin, Shadow, TextStyle};
     let mut v = if t.dark { Visuals::dark() } else { Visuals::light() };
