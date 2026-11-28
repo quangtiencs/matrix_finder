@@ -983,6 +983,10 @@ impl App {
                 if name.is_empty() {
                     return None;
                 }
+                if let Some(problem) = name_problem(&name) {
+                    self.toast(problem, true);
+                    return Some(Dialog::NewItem { name, file, loc, view });
+                }
                 let res: Res<()> = match &loc {
                     Location::Local(d) => {
                         let p = d.join(&name);
@@ -1020,6 +1024,10 @@ impl App {
                 if new.is_empty() || new == old {
                     return None;
                 }
+                if let Some(problem) = name_problem(&new) {
+                    self.toast(problem, true);
+                    return Some(Dialog::Rename { old, new, loc, view });
+                }
                 // A server may replace a file silently: a name the folder shows is refused.
                 if matches!(loc, Location::Remote { .. }) && all_panes!(self).any(|p| p.tab().loc == loc && p.tab().entries.iter().any(|e| e.name == new)) {
                     self.toast(format!("{}: {new}", t("Already exists")), true);
@@ -1043,7 +1051,15 @@ impl App {
                         }
                     }
                     Location::Remote { id, path } => match self.remotes.get(id) {
-                        Some((_, fs)) => remote::try_use(fs).and_then(|mut g| g.rename(&join_slash(path, &old), &join_slash(path, &new))),
+                        // Asked of the server too: a listing leaves out names it hides (`.htaccess`).
+                        Some((_, fs)) => remote::try_use(fs).and_then(|mut g| {
+                            let to = join_slash(path, &new);
+                            if g.exists(&to)? {
+                                Err(format!("{}: {new}", t("Already exists")))
+                            } else {
+                                g.rename(&join_slash(path, &old), &to)
+                            }
+                        }),
                         None => Err(t("Connection closed")),
                     },
                     Location::Archive { .. } => Err(t("Archives are read-only")),
@@ -1484,5 +1500,34 @@ fn install_command_row(ui: &mut egui::Ui, th: &Theme) {
     });
     if copied {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+    }
+}
+
+/// Why `name` cannot be the name of a new or renamed item, if it cannot: it must be one
+/// name in its folder. With a `/` (or `\` on Windows) or as `.` or `..` it would be a path,
+/// and the item would land elsewhere (on a server, possibly over another file).
+fn name_problem(name: &str) -> Option<String> {
+    let seps: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+    if name.contains(seps) {
+        Some(t("A name cannot contain /"))
+    } else if name == "." || name == ".." || name.contains('\0') {
+        Some(t("This name cannot be used"))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::name_problem;
+
+    #[test]
+    fn names_that_would_be_paths_are_refused() {
+        for bad in ["../notes.txt", "sub/a", "/tmp/a", ".", ".."] {
+            assert!(name_problem(bad).is_some(), "{bad}");
+        }
+        for ok in ["a.txt", ".htaccess", "..hidden", "Thư mục", "a b"] {
+            assert!(name_problem(ok).is_none(), "{ok}");
+        }
     }
 }
