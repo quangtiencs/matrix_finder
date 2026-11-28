@@ -1233,6 +1233,29 @@ mod animation_tests {
         assert!(rx.recv_timeout(std::time::Duration::from_secs(60)).is_ok());
     }
 
+    /// A compressed SVG is depth-checked after unpacking, and unpacks only so far; an
+    /// SVG reads no file it names, nor an SVG inside it.
+    #[test]
+    fn svg_limits_hold_for_compressed_and_linked_content() {
+        use std::io::Write;
+        let gz = |data: &[u8]| {
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+            e.write_all(data).unwrap();
+            e.finish().unwrap()
+        };
+        let nested = format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{}{}</svg>", "<g>".repeat(100_000), "</g>".repeat(100_000));
+        assert!(matches!(render_svg(&gz(nested.as_bytes()), 1024), Loaded::Error(_)), "too deep, once unpacked");
+        let bomb = gz(&vec![b' '; MAX_SVG_UNPACKED + 10]);
+        assert!(matches!(render_svg(&bomb, 1024), Loaded::Error(e) if e.contains("too large")));
+        let small = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>"#;
+        assert!(!matches!(render_svg(&gz(small.as_bytes()), 1024), Loaded::Error(_)), "a small compressed SVG draws");
+        // Files named by `<image>` are not read (this one never ends).
+        let opt = svg_options();
+        assert!((opt.image_href_resolver.resolve_string)("/dev/zero", &opt).is_none());
+        let inner = std::sync::Arc::new(small.as_bytes().to_vec());
+        assert!((opt.image_href_resolver.resolve_data)("image/svg+xml", inner, &opt).is_none(), "no SVG inside an SVG");
+    }
+
     #[test]
     fn huge_gif_canvases_are_not_animated() {
         let mut bytes = gif(2);
@@ -1852,13 +1875,61 @@ fn svg_too_deep(bytes: &[u8]) -> bool {
     }
 }
 
+/// The most a compressed SVG (.svgz, or gzip under any name) may unpack to.
+const MAX_SVG_UNPACKED: usize = 64 * 1024 * 1024;
+
+/// What an SVG may draw from: pictures inside the file, small enough to decode, and
+/// nothing else. usvg would read any path an `<image>` names (`/dev/zero`, a pipe that
+/// never ends, a network share, a file elsewhere on the disk), and parse an SVG inside
+/// a `data:` link without the depth check.
+fn svg_options() -> resvg::usvg::Options<'static> {
+    use resvg::usvg::{ImageHrefResolver, ImageKind};
+    let mut opt = resvg::usvg::Options::default();
+    opt.fontdb_mut().load_system_fonts();
+    opt.image_href_resolver = ImageHrefResolver {
+        resolve_data: Box::new(|_mime, data: Arc<Vec<u8>>, _| {
+            let reader = image::ImageReader::new(std::io::Cursor::new(&data[..])).with_guessed_format().ok()?;
+            let format = reader.format()?;
+            let (w, h) = reader.into_dimensions().ok()?;
+            if w as u64 * h as u64 * 4 > MAX_DECODED_IMAGE {
+                return None;
+            }
+            match format {
+                image::ImageFormat::Png => Some(ImageKind::PNG(data)),
+                image::ImageFormat::Jpeg => Some(ImageKind::JPEG(data)),
+                image::ImageFormat::Gif => Some(ImageKind::GIF(data)),
+                image::ImageFormat::WebP => Some(ImageKind::WEBP(data)),
+                _ => None,
+            }
+        }),
+        resolve_string: Box::new(|_, _| None),
+    };
+    opt
+}
+
 fn render_svg(bytes: &[u8], max_texture: usize) -> Loaded {
     use resvg::{tiny_skia, usvg};
+    // A compressed SVG is unpacked here, within a limit, so that the depth check sees
+    // what will be parsed (usvg would unpack it without any).
+    let unpacked;
+    let bytes = if bytes.starts_with(&[0x1f, 0x8b]) {
+        use std::io::Read;
+        let mut out = Vec::new();
+        if flate2::read::GzDecoder::new(bytes).take(MAX_SVG_UNPACKED as u64 + 1).read_to_end(&mut out).is_err() {
+            return Loaded::Error(crate::i18n::t("This compressed SVG is damaged."));
+        }
+        if out.len() > MAX_SVG_UNPACKED {
+            return Loaded::Error(crate::i18n::t("This compressed SVG is too large to preview."));
+        }
+        unpacked = out;
+        &unpacked[..]
+    } else {
+        bytes
+    };
     if svg_too_deep(bytes) {
         return Loaded::Error(crate::i18n::t("This SVG is nested too deeply to preview."));
     }
-    let mut opt = usvg::Options::default();
-    opt.fontdb_mut().load_system_fonts();
+    let opt = svg_options();
     let tree = match usvg::Tree::from_data(bytes, &opt) {
         Ok(t) => t,
         Err(e) => return Loaded::Error(format!("Invalid SVG: {e}")),

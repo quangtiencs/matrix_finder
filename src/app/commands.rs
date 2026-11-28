@@ -504,9 +504,10 @@ impl App {
     /// Put back the filter and the cursor the window had before the search box opened
     /// (a command chosen there acts on the file the cursor was on).
     pub(super) fn restore_pal_filter(&mut self) {
-        let Some((side, uid, prev, cursor)) = self.pal_filter.take() else { return };
+        let Some((_, uid, prev, cursor)) = self.pal_filter.take() else { return };
         let lc = lc!(self);
-        if let Some(tab) = self.panes.get_mut(side).map(|p| p.tab_mut()).filter(|t| t.uid == uid) {
+        // Found by its uid wherever it is now: another tab may have come to the front.
+        if let Some(tab) = all_panes!(self).map(|p| p.tab_mut()).find(|t| t.uid == uid) {
             tab.restore_filter(prev, &lc);
             if let Some(pos) = cursor.and_then(|n| tab.view.iter().position(|&i| tab.entries[i].name == n)) {
                 tab.cursor = pos;
