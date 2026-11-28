@@ -1601,7 +1601,7 @@ fn file_url_path(url: &str) -> Option<PathBuf> {
     {
         // `file:///C:/x` on Windows.
         let s = String::from_utf8(bytes).ok()?;
-        Some(PathBuf::from(s.strip_prefix('/').filter(|p| p.get(1..2) == Some(":")).unwrap_or(&s)))
+        Some(PathBuf::from(s.strip_prefix('/').filter(|p| p.get(1..2) == Some(":")).unwrap_or(s.as_str())))
     }
 }
 
