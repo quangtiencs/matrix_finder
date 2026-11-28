@@ -1834,7 +1834,14 @@ fn quick_filter_button(ui: &mut egui::Ui, tab: &mut Tab, c: &PaneUiCtx, ev: &mut
         // One column: Find, then the kinds of files; it scrolls in a short window.
         let room = (ui.ctx().content_rect().bottom() - r.rect.bottom() - 40.0).max(160.0);
         egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).auto_shrink([false, true]).show(ui, |ui| {
-            find_column(ui, tab, c, ev, focus, finding, FIND_W);
+            // The Find column is a form, not menu rows: its field, choices and ticks are
+            // drawn as in a dialog (menu rows have no padding and no frames).
+            ui.scope(|ui| {
+                let normal = ui.ctx().global_style();
+                ui.spacing_mut().button_padding = normal.spacing.button_padding;
+                ui.visuals_mut().widgets = normal.visuals.widgets.clone();
+                find_column(ui, tab, c, ev, focus, finding, FIND_W);
+            });
             ui.separator();
             kinds_column(ui, tab, c, ev, FIND_W);
         });

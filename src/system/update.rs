@@ -7,6 +7,27 @@ use crate::util::Res;
 use std::process::{Command, Stdio};
 
 pub const REPO: &str = "quangtiencs/matrix_finder";
+/// The install script (it builds the newest release; run again, it upgrades).
+pub const SCRIPT_URL: &str = "https://raw.githubusercontent.com/quangtiencs/matrix_finder/main/scripts/install.sh";
+/// The command that installs or upgrades with the script, on macOS and Linux.
+pub const INSTALL_COMMAND: &str = "curl -fsSL https://raw.githubusercontent.com/quangtiencs/matrix_finder/main/scripts/install.sh | bash";
+
+/// Release notes without their "Install" section: the update notice says how to install
+/// itself (a command to copy, the download), so only what changed is shown.
+pub fn notes_without_install(notes: &str) -> String {
+    let mut out = Vec::new();
+    let mut skipping = false;
+    for line in notes.lines() {
+        if let Some(h) = line.strip_prefix("## ") {
+            skipping = h.trim().eq_ignore_ascii_case("install");
+        }
+        if !skipping {
+            out.push(line);
+        }
+    }
+    out.join("\n").trim().to_string()
+}
+
 /// At most one automatic check a day.
 pub const AUTO_EVERY_SECS: i64 = 24 * 3600;
 
@@ -160,6 +181,15 @@ fn fetch() -> Res<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_lose_their_install_section() {
+        let notes = "Clearer text.\n\n## Install\n\nOne command:\n\n```bash\ncurl … | bash\n```\n\n## Changes\n\n- Inter\n\n**Full changelog**: x";
+        assert_eq!(notes_without_install(notes), "Clearer text.\n\n## Changes\n\n- Inter\n\n**Full changelog**: x");
+        assert_eq!(notes_without_install("Only notes.\n## Install\nthe end"), "Only notes.");
+        assert_eq!(notes_without_install("No sections."), "No sections.");
+        assert!(INSTALL_COMMAND.starts_with(&format!("curl -fsSL {SCRIPT_URL} ")));
+    }
 
     pub const SAMPLE: &str = r#"{
         "tag_name": "v0.9.1", "name": "Matrix Finder 0.9.1",

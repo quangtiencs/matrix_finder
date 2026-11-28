@@ -199,10 +199,10 @@ impl App {
             .dialog_window(ctx, &title, egui::Id::unique("update"))
             .open(&mut open)
             .resizable(false)
-            .default_width(460.0)
-            // A long line in the notes (a command) scrolls instead of widening the window.
-            .min_width(460.0)
-            .max_width(460.0)
+            .default_width(UPDATE_W)
+            // A long line in the notes scrolls instead of widening the window.
+            .min_width(UPDATE_W)
+            .max_width(UPDATE_W)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 close |= chrome.dialog_title(ui, th, &title);
@@ -214,50 +214,64 @@ impl App {
                 ui.label(RichText::new(line).color(th.weak));
                 if !notes.is_empty() {
                     ui.add_space(6.0);
-                    egui::Frame::NONE.fill(th.surface).corner_radius(6).inner_margin(8.0).show(ui, |ui| {
-                        egui::ScrollArea::both().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+                    egui::Frame::NONE.fill(th.surface).corner_radius(6).inner_margin(10.0).show(ui, |ui| {
+                        egui::ScrollArea::vertical().max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
                             crate::preview::markdown::markdown_ui(ui, notes, th);
                         });
                     });
                 }
                 ui.add_space(6.0);
-                ui.label(
-                    RichText::new(t("Matrix Finder does not install updates itself: download the new version and install it as you did before."))
-                        .size(12.0)
-                        .color(th.weak),
-                );
+                let small = |s: String| RichText::new(s).size(12.0).color(th.weak);
+                ui.label(small(t("Matrix Finder does not install updates itself: download the new version and install it as you did before.")));
+                if cfg!(unix) && !crate::system::copies::running_package() {
+                    // The script's own command, on one line with a button to copy it (the
+                    // notes no longer show it: a long line there was cut off). Not for the
+                    // .deb/.rpm copy: the script would install a second one.
+                    ui.add_space(4.0);
+                    ui.label(small(t("Installed with the install script? Run it again to upgrade:")));
+                    install_command_row(ui, th);
+                }
                 if asset.is_none() && cfg!(target_os = "macos") {
                     // Releases are built for Apple silicon only.
-                    ui.label(
-                        RichText::new(t(
-                            "There is no download for this Mac (Intel): build the new version with the install script, as the release page shows.",
-                        ))
-                        .size(12.0)
-                        .color(th.weak),
-                    );
+                    ui.label(small(t("There is no download for this Mac (Intel): build the new version with the install script, as the release page shows.")));
                 }
-                ui.add_space(8.0);
+                ui.add_space(10.0);
+                // [Skip this version]        [Later] [Open release page] [Download]
+                // Skip goes on a row of its own when a large text size leaves no room.
+                let skip_button = |ui: &mut egui::Ui| {
+                    let b = egui::Button::new(RichText::new(t("Skip this version")).color(th.weak)).frame(false);
+                    ui.add(b).on_hover_text(t("The check at start will not offer this version again")).clicked()
+                };
+                let mut skip_below = false;
                 ui.horizontal(|ui| {
-                    if let Some(a) = asset {
-                        let label = format!("{} ({})", t("Download"), crate::util::human_size(a.size));
-                        if ui.button(RichText::new(label).strong()).on_hover_text(&a.name).clicked() {
-                            link = Some(a.url.clone());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let primary = |text: String| egui::Button::new(RichText::new(text).strong().color(th.on_accent())).fill(th.accent);
+                        if let Some(a) = asset {
+                            let label = format!("{} ({})", t("Download"), crate::util::human_size(a.size));
+                            if ui.add(primary(label)).on_hover_text(&a.name).clicked() {
+                                link = Some(a.url.clone());
+                                close = true;
+                            }
+                        }
+                        let page = if asset.is_some() { egui::Button::new(t("Open release page")) } else { primary(t("Open release page")) };
+                        if ui.add(page).clicked() {
+                            link = Some(r.url.clone());
                             close = true;
                         }
-                    }
-                    if ui.button(t("Open release page")).clicked() {
-                        link = Some(r.url.clone());
-                        close = true;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(t("Later")).clicked() {
                             close = true;
                         }
-                        if ui.button(t("Skip this version")).on_hover_text(t("The check at start will not offer this version again")).clicked() {
-                            skip = true;
+                        let text = egui::WidgetText::from(t("Skip this version")).into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button);
+                        if ui.available_width() >= text.size().x + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x {
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| skip |= skip_button(ui));
+                        } else {
+                            skip_below = true;
                         }
                     });
                 });
+                if skip_below {
+                    skip |= skip_button(ui);
+                }
             });
         if skip {
             self.cfg.update_skip = r.tag.clone();
@@ -1439,5 +1453,36 @@ fn quick_apps() -> Vec<&'static str> {
         vec!["notepad.exe", "mspaint.exe", "code"]
     } else {
         vec!["xdg-open", "code", "gedit", "kate", "gimp", "vlc"]
+    }
+}
+
+/// The width of the update notice: its own, whatever the release notes hold.
+const UPDATE_W: f32 = 520.0;
+
+/// The install script's command on one line (cut off with "…" when it does not fit, the
+/// whole of it in the tooltip), and a button that copies it.
+fn install_command_row(ui: &mut egui::Ui, th: &Theme) {
+    let cmd = crate::system::update::INSTALL_COMMAND;
+    let copied_key = egui::Id::unique("update-command-copied");
+    let now = ui.input(|i| i.time);
+    let copied = ui.ctx().data(|d| d.get_temp::<f64>(copied_key)).is_some_and(|at| now - at < 1.5);
+    egui::Frame::NONE.fill(th.surface).corner_radius(6).inner_margin(egui::Margin { left: 10, right: 4, top: 4, bottom: 4 }).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if copied { t("Copied") } else { t("Copy") };
+                // Framed: the row's own fill is the colour a button would have.
+                let b = egui::Button::new(label).fill(th.panel).stroke(egui::Stroke::new(1.0_f32, th.border));
+                if ui.add(b).on_hover_text(t("Copy the command, then paste it into a terminal")).clicked() {
+                    ui.ctx().copy_text(cmd.to_string());
+                    ui.ctx().data_mut(|d| d.insert_temp(copied_key, now));
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(cmd).monospace().size(12.0).color(th.text)).truncate()).on_hover_text(cmd);
+                });
+            });
+        });
+    });
+    if copied {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
     }
 }

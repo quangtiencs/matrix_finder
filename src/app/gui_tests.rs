@@ -6292,7 +6292,12 @@ fn dialogs_open_centred_and_the_update_notice_keeps_its_width() {
     let screen = h.ctx.content_rect();
     assert!((about.center() - screen.center()).length() < 2.0, "centred: {about:?} in {screen:?}");
     h.state_mut().show_about = false;
-    let notes_src = format!("Notes.\n\n```bash\ncurl -fsSL https://example.com/{}/install.sh | bash\n```\n", "x".repeat(200));
+    // Release notes as published: their Install section (a long command) is left out.
+    let notes_src = format!(
+        "Clearer text.\n\n## Install\n\n```bash\ncurl -fsSL https://example.com/{}/install.sh | bash\n```\n\n## Changes\n\n- **Inter** is the new interface font.\n- Dialogs open centred.\n\n```bash\nmake {}\n```\n",
+        "x".repeat(200),
+        "y".repeat(200)
+    );
     let r = crate::system::update::Release {
         version: crate::system::update::parse_version("99.0.0").unwrap(),
         tag: "v99.0.0".into(),
@@ -6300,12 +6305,37 @@ fn dialogs_open_centred_and_the_update_notice_keeps_its_width() {
         url: "https://example.com".into(),
         notes: notes_src.clone(),
         date: "2026-11-28".into(),
-        assets: vec![],
+        // A download for a Mac with Apple silicon: the fourth button.
+        assets: vec![crate::system::update::Asset {
+            name: "MatrixFinder-99.0.0-macos-arm64.dmg".into(),
+            url: "https://example.com/MatrixFinder-99.0.0-macos-arm64.dmg".into(),
+            size: 22_753_571,
+        }],
     };
-    let notes = crate::preview::markdown::parse_markdown(&notes_src, h.state().theme.syntax);
+    let notes = crate::preview::markdown::parse_markdown(&crate::system::update::notes_without_install(&notes_src), h.state().theme.syntax);
     h.state_mut().update_found = Some((r, notes));
     settle(&mut h, 6);
     let update = h.ctx.memory(|m| m.area_rect(egui::Id::unique("update"))).expect("the notice is open");
-    assert!(update.width() < 520.0, "its own width, not the long line's: {update:?}");
+    assert!(update.width() < 560.0, "its own width, not the long line's: {update:?}");
     assert!(screen.contains_rect(update), "all of it on screen: {update:?}");
+    // Its buttons side by side, none over another (they were, at 520 px).
+    let buttons: Vec<egui::Rect> = [t("Skip this version"), t("Later"), t("Open release page"), t("Copy")]
+        .iter()
+        .map(|l| h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some(l.as_str())).rect())
+        .collect();
+    for (a, ra) in buttons.iter().enumerate() {
+        assert!(update.contains_rect(*ra), "button {a} inside: {ra:?}");
+        for rb in &buttons[a + 1..] {
+            assert!(!ra.intersects(*rb), "apart: {ra:?} {rb:?}");
+        }
+    }
+    // The install command is copied whole, though cut off on screen.
+    if cfg!(unix) {
+        h.get_by_label(&t("Copy")).click_accesskit();
+        settle(&mut h, 2);
+        assert!(h.query_by_label(&t("Copied")).is_some(), "says it is copied");
+    }
+    if let Ok(out) = std::env::var("MATRIX_FINDER_SAMPLES_OUT") {
+        h.render().unwrap().save(Path::new(&out).join("update-notice.png")).unwrap();
+    }
 }

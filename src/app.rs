@@ -633,7 +633,7 @@ impl App {
             Ok(Outcome::Newer(r)) => {
                 self.cfg.update_checked = chrono::Utc::now().timestamp();
                 if manual || r.tag != self.cfg.update_skip {
-                    let notes = crate::preview::markdown::parse_markdown(&r.notes, self.theme.syntax);
+                    let notes = crate::preview::markdown::parse_markdown(&crate::system::update::notes_without_install(&r.notes), self.theme.syntax);
                     self.update_found = Some((r, notes));
                 }
             }
@@ -1365,6 +1365,7 @@ impl eframe::App for App {
     /// quit asked from the Dock, which may need to show the window to ask first.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         crate::ui::chrome::install_quit_guard(frame);
+        crate::style::theme::center_text_fields(ctx);
         self.sync_tab();
         self.active = self.active.min(self.panes.len() - 1);
         self.quit_step(ctx);
