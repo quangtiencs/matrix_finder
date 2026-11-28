@@ -978,11 +978,15 @@ impl App {
             for win in windows.iter().take(if split { windows.len() } else { 1 }) {
                 let mut dir = PathBuf::from(&win.path);
                 if !dir.is_dir() {
-                    if !split {
-                        break;
-                    }
-                    // Keep the layout whole: a missing folder becomes the home folder.
-                    dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+                    // A folder gone since (deleted, or on a drive not connected): its nearest
+                    // folder still there, so that the tab (pinned, named, tiled) is kept.
+                    let saved = dir.clone();
+                    dir = saved
+                        .ancestors()
+                        .skip(1)
+                        .find(|p| p.is_dir())
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")));
                 }
                 let term = if win.terminal && self.cfg.term_restore { self.spawn_terminal(&dir, None).ok() } else { None };
                 match term {

@@ -809,6 +809,16 @@ fn shot(h: &mut Harness<'static, App>, name: &str) {
     save(&img, name);
 }
 
+/// A picture to look at, not one of the README's: in the temporary folder (or where
+/// `MATRIX_FINDER_SHOTS_DIR` says), never in `docs/`.
+fn shot_aside(h: &mut Harness<'static, App>, name: &str) {
+    settle(h, 3);
+    let dir =
+        std::env::var_os("MATRIX_FINDER_SHOTS_DIR").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("matrix_finder-shots")).join(MODE_DIR.get());
+    std::fs::create_dir_all(&dir).unwrap();
+    h.render().unwrap().save(dir.join(format!("{name}.png"))).unwrap();
+}
+
 fn push(h: &mut Harness<'static, App>, e: Event) {
     h.input_mut().events.push(e);
 }
@@ -1349,6 +1359,9 @@ fn git_folders_show_badges_and_branches() {
     let notes = repo("notes", "main");
     git(&notes, &["checkout", "-q", "--detach"]);
     std::fs::create_dir_all(root.join("photos")).unwrap();
+    // What earlier tests saw in these folders (not repositories then) is forgotten, as a
+    // reload of the folder does: it was the cached answer, so the test failed after them.
+    crate::files::gitinfo::invalidate_children(&root);
     let ctx = egui::Context::default();
     let look = |name: &str| crate::files::gitinfo::wait_for(&root.join(name), true, &ctx);
     use crate::files::gitinfo::State;
@@ -1371,7 +1384,7 @@ fn git_folders_show_badges_and_branches() {
         let mut h = app_harness(&cfg, "gnome");
         h.state_mut().shot_pane(0, &root, Some("photos"));
         wait_until(&mut h, 8.0, |_| false);
-        shot(&mut h, file);
+        shot_aside(&mut h, file);
     }
     // The switches in Settings → Files & layout → Git.
     let mut h = app_harness(&settings("Breeze Light", &d), "gnome");
@@ -1382,13 +1395,13 @@ fn git_folders_show_badges_and_branches() {
     h.query_all_by_label("Colour by commit state").last().expect("the switch").click_accesskit();
     settle(&mut h, 3);
     assert!(h.state().cfg.git_status);
-    shot(&mut h, "git-settings");
+    shot_aside(&mut h, "git-settings");
     let mut cfg = settings("Breeze Light", &d);
     cfg.git_branches = false;
     let mut h = app_harness(&cfg, "gnome");
     h.state_mut().shot_pane(0, &root, Some("photos"));
     wait_until(&mut h, 2.0, |_| false);
-    shot(&mut h, "git-folders-off");
+    shot_aside(&mut h, "git-folders-off");
 }
 
 /// A full-screen program like Claude Code: it turns on the kitty keyboard protocol, mouse
@@ -2594,6 +2607,189 @@ fn press_chord(h: &mut Harness<'static, App>, text: &str) {
     key_press(h, c.key, None, m);
 }
 
+/// Press the first key bound to `action` (F5, F6, … or what this OS has).
+fn press_action(h: &mut Harness<'static, App>, action: crate::ui::shortcuts::Action) {
+    let c = crate::ui::shortcuts::active().keys(action)[0];
+    let m = Modifiers { ctrl: c.ctrl, alt: c.alt, shift: c.shift, mac_cmd: c.cmd, command: c.cmd || (c.ctrl && !cfg!(target_os = "macos")) };
+    key_press(h, c.key, None, m);
+}
+
+/// The everyday file operations, from the keyboard and the mouse, checked on the disk:
+/// Copy and Move to the other window, Rename, New folder, Delete (for good, asked first,
+/// and not by a stray Enter), and a file dragged onto the other window.
+#[test]
+#[ignore]
+fn everyday_file_operations_change_the_disk() {
+    use crate::ui::shortcuts::Action;
+    let d = demo_env();
+    let mut cfg = settings("Breeze Light", &d);
+    // Deleted for good: the trash is the user's own, outside the demo folder.
+    cfg.use_trash = false;
+    cfg.confirm_dnd = false;
+    let mut h = app_harness(&cfg, "gnome");
+    let base = d.demo.join("out").join("everyday");
+    let _ = std::fs::remove_dir_all(&base);
+    let (src, dst) = (base.join("src"), base.join("dst"));
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&dst).unwrap();
+    for n in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"] {
+        std::fs::write(src.join(n), format!("contents of {n}")).unwrap();
+    }
+    h.state_mut().shot_pane(0, &src, None);
+    settle(&mut h, 3);
+    if h.state().panes.len() < 2 {
+        h.state_mut().run_cmd(Cmd::Split(SplitDir::Right, false));
+        settle(&mut h, 3);
+    }
+    h.state_mut().shot_pane(0, &src, Some("a.txt"));
+    h.state_mut().shot_pane(1, &dst, None);
+    h.state_mut().shot_focus(0);
+    settle(&mut h, 3);
+    let select = |h: &mut Harness<'static, App>, name: &str| {
+        h.state_mut().panes[0].tab_mut().select_name(name);
+        settle(h, 2);
+        assert_eq!(h.state().panes[0].tab().cursor_entry().map(|e| e.name.clone()).as_deref(), Some(name));
+    };
+    let send_to_other = |h: &mut Harness<'static, App>, action: Action, dst: &Path| {
+        press_action(h, action);
+        match &mut h.state_mut().dialog {
+            Some(Dialog::Transfer { dst: to, .. }) => *to = dst.to_string_lossy().to_string(),
+            _ => panic!("no dialog for {action:?}"),
+        }
+        key_press(h, Key::Enter, None, Modifiers::NONE);
+        assert!(h.state().dialog.is_none(), "{action:?} started");
+    };
+
+    // Copy: in both places, the same contents.
+    select(&mut h, "a.txt");
+    send_to_other(&mut h, Action::Copy, &dst);
+    wait_until(&mut h, 10.0, |a| a.jobs.is_empty() && dst.join("a.txt").exists());
+    assert_eq!(std::fs::read_to_string(dst.join("a.txt")).unwrap(), "contents of a.txt");
+    assert!(src.join("a.txt").exists(), "a copy keeps its source");
+
+    // Move: only in the other place.
+    select(&mut h, "b.txt");
+    send_to_other(&mut h, Action::Move, &dst);
+    wait_until(&mut h, 10.0, |a| a.jobs.is_empty() && !src.join("b.txt").exists());
+    assert_eq!(std::fs::read_to_string(dst.join("b.txt")).unwrap(), "contents of b.txt");
+    assert!(!src.join("b.txt").exists());
+
+    // Rename, then the list shows the new name under the cursor.
+    select(&mut h, "c.txt");
+    press_action(&mut h, Action::Rename);
+    match &mut h.state_mut().dialog {
+        Some(Dialog::Rename { new, .. }) => *new = "renamed.txt".into(),
+        _ => panic!("no Rename dialog"),
+    }
+    key_press(&mut h, Key::Enter, None, Modifiers::NONE);
+    settle(&mut h, 3);
+    assert!(!src.join("c.txt").exists());
+    assert_eq!(std::fs::read_to_string(src.join("renamed.txt")).unwrap(), "contents of c.txt");
+    assert_eq!(h.state().panes[0].tab().cursor_entry().map(|e| e.name.clone()).as_deref(), Some("renamed.txt"));
+
+    // New folder.
+    press_action(&mut h, Action::NewFolder);
+    match &mut h.state_mut().dialog {
+        Some(Dialog::NewItem { name, .. }) => *name = "made".into(),
+        _ => panic!("no New folder dialog"),
+    }
+    key_press(&mut h, Key::Enter, None, Modifiers::NONE);
+    settle(&mut h, 3);
+    assert!(src.join("made").is_dir());
+
+    // Delete for good: asked first, a stray Enter does not confirm it, its button does.
+    select(&mut h, "e.txt");
+    press_action(&mut h, Action::Delete);
+    assert!(matches!(h.state().dialog, Some(Dialog::Delete { trash: false, .. })), "asked first");
+    key_press(&mut h, Key::Enter, None, Modifiers::NONE);
+    assert!(h.state().dialog.is_some() && src.join("e.txt").exists(), "Enter alone deletes nothing");
+    h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some(t("Delete").as_str())).click_accesskit();
+    wait_until(&mut h, 10.0, |a| a.jobs.is_empty() && !src.join("e.txt").exists());
+    assert!(!src.join("e.txt").exists());
+    assert!(src.join("d.txt").exists(), "only the chosen file");
+
+    // Drag d.txt onto the other window: copied there (Shift would move it).
+    let names = |h: &Harness<'static, App>| -> Vec<String> {
+        let tab = h.state().panes[0].tab();
+        tab.view.iter().map(|&i| tab.entries[i].name.clone()).collect()
+    };
+    assert!(names(&h).contains(&"d.txt".to_string()));
+    let left = window_rect(&h, 0);
+    let right = window_rect(&h, 1);
+    let from = h
+        .query_all_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().as_deref() == Some("d.txt"))
+        .map(|n| n.rect())
+        .find(|r| left.contains(r.center()))
+        .expect("the row of d.txt")
+        .left_center()
+        + egui::vec2(60.0, 0.0);
+    drag(&mut h, from, right.center());
+    wait_until(&mut h, 10.0, |a| a.jobs.is_empty() && dst.join("d.txt").exists());
+    assert_eq!(std::fs::read_to_string(dst.join("d.txt")).unwrap(), "contents of d.txt");
+    assert!(src.join("d.txt").exists(), "dragging copies");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The session comes back as it was left: the tabs in their order, a split tab's windows
+/// and their folders, a pinned tab and its name, and the tab in front. A folder gone
+/// since opens its nearest folder still there.
+#[test]
+#[ignore]
+fn the_session_comes_back_as_it_was_left() {
+    let d = demo_env();
+    let cfg = settings("Breeze Light", &d);
+    let base = d.demo.join("out").join("session");
+    let _ = std::fs::remove_dir_all(&base);
+    let (a, b, c, gone) = (base.join("a"), base.join("b"), base.join("c"), base.join("c/gone"));
+    for p in [&a, &b, &gone] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    let mut h = app_harness(&cfg, "gnome");
+    // Tab 1: [a | b], b focused.
+    h.state_mut().shot_pane(0, &a, None);
+    settle(&mut h, 2);
+    if h.state().panes.len() < 2 {
+        h.state_mut().run_cmd(Cmd::Split(SplitDir::Right, false));
+        settle(&mut h, 2);
+    }
+    h.state_mut().shot_pane(1, &b, None);
+    h.state_mut().shot_focus(1);
+    settle(&mut h, 2);
+    // Tab 2: a folder deleted before the next start, pinned and named.
+    h.state_mut().new_tab();
+    settle(&mut h, 2);
+    h.state_mut().shot_pane(0, &gone, None);
+    settle(&mut h, 2);
+    let i = h.state().strip.active;
+    h.state_mut().strip.tabs[i].pinned = true;
+    h.state_mut().strip.tabs[i].custom_title = Some("Kept".into());
+    // Tab 1 in front when the app quits (pinned tabs go first, so it is the second).
+    let first = h.state().strip.tabs.iter().position(|w| !w.pinned).unwrap();
+    h.state_mut().show_tab(first);
+    settle(&mut h, 2);
+    let saved = h.state().save_session();
+    drop(h);
+    std::fs::remove_dir_all(&gone).unwrap();
+
+    let mut cfg = settings("Breeze Light", &d);
+    cfg.session = Some(saved);
+    let mut h = app_harness(&cfg, "gnome");
+    settle(&mut h, 4);
+    let app = h.state();
+    assert_eq!(app.strip.tabs.len(), 2, "both tabs");
+    assert!(!app.strip.tabs[app.strip.active].pinned, "the same tab in front");
+    assert_eq!(app.panes.len(), 2, "its two windows");
+    assert_eq!(app.panes[0].tab().loc, Location::Local(a.clone()));
+    assert_eq!(app.panes[1].tab().loc, Location::Local(b.clone()));
+    assert_eq!(app.active, 1, "the window that had the focus");
+    let pinned = app.strip.tabs.iter().position(|w| w.pinned).expect("the pinned tab");
+    assert_eq!(app.strip.tabs[pinned].custom_title.as_deref(), Some("Kept"));
+    h.state_mut().show_tab(pinned);
+    settle(&mut h, 3);
+    assert_eq!(h.state().panes[0].tab().loc, Location::Local(c.clone()), "the nearest folder still there");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// The search box of a window closed by mouse ends with it (it indexed the closed
 /// window, which panicked).
 #[test]
@@ -2697,8 +2893,9 @@ fn type_to_search_in_a_file_window() {
     assert!(!h.state().palette.open && h.state().type_search.is_none());
 }
 
-/// `source LIKE` in the search box: the files are read in the background, in this
-/// folder while typing and in every subfolder with ↓ Enter; and regular expressions on names.
+/// `source LIKE` in the search box: the files are read in the background, in this folder
+/// while typing; text in the files of every subfolder from the find panel; and regular
+/// expressions on names.
 #[test]
 #[ignore]
 fn search_file_contents_like_grep() {
@@ -2732,12 +2929,12 @@ fn search_file_contents_like_grep() {
     key_press(&mut h, Key::Escape, None, Modifiers::NONE);
     assert_eq!(names(h.state()), ["a.txt", "b.md", "blob.dat", "sub"]);
 
-    // Every subfolder, with a regular expression.
-    push(&mut h, Event::Text("source ~* '^(todo|fn)'".into()));
+    // Every subfolder: the find panel's "Text in files" with "Subfolders too" (the search
+    // box's arrows move in the list, they start no search), ignoring case, binary files left out.
+    let find = crate::ui::filter::Find { text: "todo".into(), mode: crate::ui::filter::FindMode::Content, subfolders: true, ..Default::default() };
+    h.state_mut().handle_pane_event(0, PaneEvent::Find(find));
     settle(&mut h, 2);
-    key_press(&mut h, Key::ArrowDown, None, Modifiers::NONE);
-    key_press(&mut h, Key::Enter, None, Modifiers::NONE);
-    done(&mut h);
+    wait_until(&mut h, 5.0, |a| a.panes[0].tab().search.as_ref().is_some_and(|s| !s.running));
     assert!(h.state().panes[0].tab().search.is_some());
     assert_eq!(names(h.state()), ["a.txt", Path::new("sub").join("c.rs").to_string_lossy().as_ref()]);
     key_press(&mut h, Key::Escape, None, Modifiers::NONE);
@@ -3994,7 +4191,10 @@ fn drives_section_follows_the_setting() {
     use egui::accesskit::Role;
     let d = demo_env();
     let mut h = app_harness(&settings("Breeze Light", &d), "gnome");
-    let root = crate::files::drives::list().into_iter().find(|x| x.mount == Path::new("/")).unwrap();
+    let mut root = crate::files::drives::list().into_iter().find(|x| x.mount == Path::new("/")).unwrap();
+    // The computer's own drive, whatever "/" is where the test runs (in a container it is
+    // an overlay the drive list takes for the system's).
+    root.system = false;
     let mut data = root.clone();
     data.mount = PathBuf::from("/System/Volumes/Data");
     data.system = true;

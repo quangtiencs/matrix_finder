@@ -80,8 +80,9 @@ GUI tests drive the real app headlessly (`egui_kittest` + wgpu) and are ignored 
 `cargo fmt --check`, `cargo test` on Linux (x86_64 and arm64) and macOS (Apple silicon),
 a build of the app and its tests on Windows (several tests still assume Unix paths, so
 they are not run there), and `cargo audit` (with the exceptions in `.cargo/audit.toml`).
-The GUI tests are not run in CI. Actions are pinned to a commit; update the SHA and the
-version comment together.
+The GUI tests run in CI on Linux, drawn by Mesa's software Vulkan driver (lavapipe), one
+at a time and without the screenshot scenes. Actions are pinned to a commit; update the
+SHA and the version comment together.
 
 ## Code style
 

@@ -432,6 +432,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A backup restores as it was taken (Settings → Backup → Restore extracts it with
+    /// "keep both"): into an empty folder the whole tree comes back; over the original,
+    /// what is there now is kept, the restored files go beside it, and a folder there
+    /// keeps its permissions.
+    #[test]
+    fn a_backup_restores_without_losing_what_is_there() {
+        for format in [ArchiveFormat::Zip, ArchiveFormat::TarGz] {
+            let base = std::env::temp_dir().join(format!("matrix_finder-bk-restore-{}-{}", std::process::id(), format.extension()));
+            let _ = std::fs::remove_dir_all(&base);
+            let src = base.join("proj");
+            std::fs::create_dir_all(src.join("deep/er")).unwrap();
+            std::fs::write(src.join("a.txt"), "first").unwrap();
+            std::fs::write(src.join("deep/er/b.bin"), [0u8, 1, 2, 255]).unwrap();
+            let profile = BackupProfile {
+                name: "Restore me".into(),
+                sources: vec![src.to_string_lossy().to_string()],
+                destination: base.join("out").to_string_lossy().to_string(),
+                excludes: vec![],
+                format,
+                ..Default::default()
+            };
+            let made = run(&profile, &Progress::default()).unwrap();
+            // Into an empty folder: everything, as it was.
+            let empty = base.join("empty");
+            archive::extract(Path::new(&made), &empty, &[], "", crate::files::safefs::Conflict::Rename, &Progress::default()).unwrap();
+            assert_eq!(std::fs::read_to_string(empty.join("proj/a.txt")).unwrap(), "first", "{format:?}");
+            assert_eq!(std::fs::read(empty.join("proj/deep/er/b.bin")).unwrap(), [0u8, 1, 2, 255]);
+            // Over the original, changed since: nothing there is replaced.
+            std::fs::write(src.join("a.txt"), "changed").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(src.join("deep"), std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            archive::extract(Path::new(&made), &base, &[], "", crate::files::safefs::Conflict::Rename, &Progress::default()).unwrap();
+            assert_eq!(std::fs::read_to_string(src.join("a.txt")).unwrap(), "changed", "{format:?}: kept");
+            assert_eq!(std::fs::read_to_string(src.join("a (1).txt")).unwrap(), "first", "{format:?}: restored beside it");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(src.join("deep")).unwrap().permissions().mode() & 0o777, 0o700);
+            }
+            let _ = std::fs::remove_dir_all(&base);
+        }
+    }
+
     /// An empty source folder (most often a drive that is not connected) stops the backup
     /// before anything is written or rotated.
     #[test]

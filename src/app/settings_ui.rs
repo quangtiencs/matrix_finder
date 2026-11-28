@@ -299,7 +299,10 @@ fn font_picker(ui: &mut egui::Ui, th: &Theme, id_salt: &str, current: &str, buil
         let mut items = vec![Item::Header(t("Included with Matrix Finder"))];
         items.extend(builtin.iter().filter(|(_, n)| matches(n)).map(|(k, n)| Item::Font(k, n)));
         items.push(Item::Header(t("Installed on this computer")));
-        for f in installed.unwrap_or_default().iter().filter(|f| (!mono_only || f.mono) && matches(&f.name)) {
+        // A font installed under the name of one included here is the same font: listed
+        // once (Linux has DejaVu Sans Mono; it showed twice under one name).
+        let included = |name: &str| builtin.iter().any(|(_, n)| n.eq_ignore_ascii_case(name));
+        for f in installed.unwrap_or_default().iter().filter(|f| (!mono_only || f.mono) && matches(&f.name) && !included(&f.name)) {
             items.push(Item::Font(&f.name, &f.name));
         }
         // Rows that are fonts (headers are skipped by the arrow keys).
