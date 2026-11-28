@@ -63,7 +63,8 @@ impl App {
             Cmd::ClosePane => self.request_close_pane(a),
             Cmd::TerminalProfile(i) => self.open_terminal_profile(Some(i)),
             Cmd::Rename => {
-                if self.panes[a].tab().marked.len() > 1 {
+                // Marks the filter hides do not count: batch rename would take the whole folder.
+                if self.panes[a].tab().marked_shown().len() > 1 {
                     self.open_batch_rename();
                     return;
                 }
@@ -111,10 +112,12 @@ impl App {
                 }
                 let name = if sel.len() == 1 {
                     let n = &sel[0].name;
+                    // The name without its extension, taken from the name itself: `ext` is in
+                    // lower case, whose length in bytes can differ (`İ`, the Kelvin sign).
                     if sel[0].is_dir || sel[0].ext.is_empty() {
                         n.clone()
                     } else {
-                        n[..n.len() - sel[0].ext.len() - 1].to_string()
+                        Path::new(n).file_stem().map_or_else(|| n.clone(), |s| s.to_string_lossy().to_string())
                     }
                 } else {
                     dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "archive".into())

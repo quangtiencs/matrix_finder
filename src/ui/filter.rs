@@ -312,7 +312,7 @@ fn parse_sql(s: &str) -> Result<Expr, String> {
     let mut p = Parser { t: tokens, i: 0 };
     let e = p.or()?;
     if p.i < p.t.len() {
-        return Err(format!("Unexpected '{}'", p.t[p.i].text()));
+        return Err(crate::i18n::t("Unexpected '{x}'").replace("{x}", &p.t[p.i].text()));
     }
     Ok(e)
 }
@@ -441,7 +441,7 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
             let mut v = String::new();
             loop {
                 if i >= c.len() {
-                    return Err("Unterminated string".into());
+                    return Err(crate::i18n::t("Unterminated string"));
                 }
                 if c[i] == q {
                     if i + 1 < c.len() && c[i + 1] == q {
@@ -553,7 +553,7 @@ impl Parser {
             self.i += 1;
             let e = self.or()?;
             if self.next() != Some(Tok::RParen) {
-                return Err("Expected ')'".into());
+                return Err(crate::i18n::t("Expected ')'"));
             }
             return Ok(e);
         }
@@ -567,10 +567,10 @@ impl Parser {
                 "age" => Field::Age,
                 "hidden" => Field::Hidden,
                 "source" | "content" | "contents" => Field::Source,
-                other => return Err(format!("Unknown field '{other}'")),
+                other => return Err(crate::i18n::t("Unknown field '{x}'").replace("{x}", other)),
             },
-            Some(t) => return Err(format!("Expected a field, found '{}'", t.text())),
-            None => return Err("Expected a field".into()),
+            Some(t) => return Err(crate::i18n::t("Expected a field, found '{x}'").replace("{x}", &t.text())),
+            None => return Err(crate::i18n::t("Expected a field")),
         };
         let negate = self.eat_kw("NOT");
         // Regular expressions: (case-sensitive, no match).
@@ -582,12 +582,12 @@ impl Parser {
         if let Some((case_sensitive, no_match)) = regex {
             self.i += 1;
             if !matches!(field, Field::Name | Field::Ext | Field::Source) {
-                return Err("REGEXP works on name, ext and source".into());
+                return Err(crate::i18n::t("REGEXP works on name, ext and source"));
             }
             let pattern = match self.next() {
                 Some(Tok::Str(s)) | Some(Tok::Word(s)) => s,
-                Some(t) => return Err(format!("Expected a pattern, found '{}'", t.text())),
-                None => return Err("Expected a pattern".into()),
+                Some(t) => return Err(crate::i18n::t("Expected a pattern, found '{x}'").replace("{x}", &t.text())),
+                None => return Err(crate::i18n::t("Expected a pattern")),
             };
             let re = regex::RegexBuilder::new(&nfc(&pattern))
                 .case_insensitive(!case_sensitive)
@@ -604,7 +604,7 @@ impl Parser {
                 "<=" => Op::Le,
                 ">" => Op::Gt,
                 ">=" => Op::Ge,
-                _ => return Err(format!("Unknown operator '{s}'")),
+                _ => return Err(crate::i18n::t("Unknown operator '{x}'").replace("{x}", &s)),
             },
             Some(t) if t.kw("LIKE") || t.kw("ILIKE") => {
                 if negate {
@@ -628,19 +628,19 @@ impl Parser {
                     Op::In
                 }
             }
-            Some(t) => return Err(format!("Expected an operator, found '{}'", t.text())),
-            None => return Err("Expected an operator".into()),
+            Some(t) => return Err(crate::i18n::t("Expected an operator, found '{x}'").replace("{x}", &t.text())),
+            None => return Err(crate::i18n::t("Expected an operator")),
         };
         let values = if matches!(op, Op::In | Op::NotIn) {
             if self.next() != Some(Tok::LParen) {
-                return Err("Expected '(' after IN".into());
+                return Err(crate::i18n::t("Expected '(' after IN"));
             }
             let mut vs = vec![self.value(field)?];
             loop {
                 match self.next() {
                     Some(Tok::Comma) => vs.push(self.value(field)?),
                     Some(Tok::RParen) => break,
-                    _ => return Err("Expected ',' or ')'".into()),
+                    _ => return Err(crate::i18n::t("Expected ',' or ')'")),
                 }
             }
             vs
@@ -657,8 +657,8 @@ impl Parser {
         let raw = match self.next() {
             Some(Tok::Str(s)) => s,
             Some(Tok::Word(w)) => w,
-            Some(t) => return Err(format!("Expected a value, found '{}'", t.text())),
-            None => return Err("Expected a value".into()),
+            Some(t) => return Err(crate::i18n::t("Expected a value, found '{x}'").replace("{x}", &t.text())),
+            None => return Err(crate::i18n::t("Expected a value")),
         };
         Ok(match field {
             Field::Size => Value::Num(parse_size(&raw).ok_or(format!("Bad size '{raw}' (e.g. 10MB)"))?),

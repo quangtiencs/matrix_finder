@@ -570,8 +570,16 @@ if [ "$os" = mac ]; then
     elif [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then bin_dir=/usr/local/bin
     else bin_dir="$HOME/.local/bin"; fi
     link="$bin_dir/$bin"
+    # Only a link of ours is replaced: one into a Matrix Finder app. Another tool's
+    # matrix_finder link would otherwise be taken over, and removed by --uninstall.
+    case "$(readlink "$link" 2>/dev/null || true)" in
+        ""|*"/$app_base/Contents/MacOS/$bin") ours=1 ;;
+        *) ours=0 ;;
+    esac
     if [ -e "$link" ] && [ ! -L "$link" ]; then
         warn "$link exists and is not a link; not replacing it"
+    elif [ -L "$link" ] && [ "$ours" = 0 ]; then
+        warn "$link links somewhere else ($(readlink "$link")); not replacing it"
     else
         s=$(sudo_for "$bin_dir")
         $s mkdir -p "$bin_dir"

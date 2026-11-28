@@ -1613,8 +1613,10 @@ fn comic_summary(name: &str, path: &Path, max_texture: usize) -> Loaded {
         .and_then(|e| crate::files::archive::read_entry(path, &e.path, MAX_IMAGE).ok())
         .and_then(|b| decode_oriented(&b).ok())
         .map(|img| summary_picture(img, max_texture));
-    let mut rows =
-        vec![Row::Field(t("Pages"), crate::util::fmt_count(pages.len() as u64)), Row::Field(t("Size"), human_size(pages.iter().map(|e| e.size).sum()))];
+    let mut rows = vec![
+        Row::Field(t("Pages"), crate::util::fmt_count(pages.len() as u64)),
+        Row::Field(t("Size"), human_size(pages.iter().fold(0u64, |s, e| s.saturating_add(e.size)))),
+    ];
     if picture.is_none() && !pages.is_empty() {
         rows.push(Row::Note(if crate::files::archive::lock_state(path) == crate::files::archive::Lock::Open {
             t("The cover could not be read.")

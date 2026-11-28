@@ -217,7 +217,8 @@ pub fn profile_args(program: &str, profile: &str) -> Vec<String> {
 pub fn normalize_domain(s: &str) -> String {
     let s = s.trim();
     let s = s.split_once("://").map_or(s, |(_, rest)| rest);
-    let s = s.split(['/', '?', '#']).next().unwrap_or_default();
+    // A backslash ends the host as browsers read it (`evil.example\@github.com`).
+    let s = s.split(['/', '\\', '?', '#']).next().unwrap_or_default();
     let s = s.rsplit_once('@').map_or(s, |(_, h)| h);
     let s = if s.starts_with('[') { s.split_inclusive(']').next().unwrap_or(s) } else { s.split(':').next().unwrap_or(s) };
     let s = s.trim_start_matches("*.").trim_matches('.').to_lowercase();
@@ -277,6 +278,7 @@ mod tests {
         assert_eq!(normalize_domain(".example.org."), "example.org");
         assert_eq!(normalize_domain("user@host.dev"), "host.dev");
         assert_eq!(normalize_domain("[::1]:8080"), "[::1]");
+        assert_eq!(normalize_domain("https://evil.example\\@github.com/"), "evil.example");
         assert_eq!(link_host("https://u@Gist.GitHub.com:8443/a").as_deref(), Some("gist.github.com"));
         assert_eq!(link_host("mailto:a@b.c"), None);
         assert_eq!(link_host("file:///tmp/x"), None);
