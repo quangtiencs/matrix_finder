@@ -2590,6 +2590,37 @@ fn press_chord(h: &mut Harness<'static, App>, text: &str) {
     key_press(h, c.key, None, m);
 }
 
+/// The search box of a window closed by mouse ends with it (it indexed the closed
+/// window, which panicked).
+#[test]
+#[ignore]
+fn closing_a_window_ends_its_type_search() {
+    let d = demo_env();
+    let mut h = app_harness(&settings("Breeze Light", &d), "gnome");
+    h.state_mut().shot_pane(0, &d.demo, None);
+    settle(&mut h, 3);
+    if h.state().panes.len() < 2 {
+        h.state_mut().run_cmd(Cmd::Split(SplitDir::Right, false));
+        settle(&mut h, 3);
+    }
+    assert_eq!(h.state().panes.len(), 2);
+    h.state_mut().shot_pane(1, &d.home.join("Downloads"), None);
+    h.state_mut().shot_focus(1);
+    settle(&mut h, 3);
+    push(&mut h, Event::Text("ph".into()));
+    settle(&mut h, 2);
+    assert!(h.state().type_search.as_ref().is_some_and(|t| t.side == 1));
+    // The right window's own close button.
+    let close = h
+        .query_all_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some(t("Close window").as_str()))
+        .max_by(|a, b| a.rect().center().x.total_cmp(&b.rect().center().x))
+        .expect("a close button");
+    close.click_accesskit();
+    settle(&mut h, 3);
+    assert_eq!(h.state().panes.len(), 1);
+    assert!(h.state().type_search.is_none(), "ended with its window");
+}
+
 /// Typing in a file window opens the search box with the typed text, which filters the
 /// folder; Esc puts the folder back, Enter keeps the filter. Space still marks files.
 #[test]

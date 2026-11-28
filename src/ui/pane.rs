@@ -2165,16 +2165,17 @@ fn window_buttons(ui: &mut egui::Ui, terminal: bool, c: &PaneUiCtx, ev: &mut Vec
 /// The close button of a window in a split tab (none when it is alone).
 fn close_window_button(ui: &mut egui::Ui, c: &PaneUiCtx, ev: &mut Vec<PaneEvent>) {
     let th = c.theme;
-    if c.pane_count > 1
-        && icons::icon_button(ui, 26.0, true, th, |p, r, col| {
-            let s = egui::Stroke::new(1.4_f32, col);
-            let k = r.shrink(r.width() * 0.18);
-            p.line_segment([k.left_top(), k.right_bottom()], s);
-            p.line_segment([k.right_top(), k.left_bottom()], s);
-        })
-        .on_hover_text(format!("{} ({})", t("Close window"), crate::ui::shortcuts::hint(crate::ui::shortcuts::Action::CloseWindow)))
-        .clicked()
-    {
+    if c.pane_count < 2 {
+        return;
+    }
+    let r = icons::icon_button(ui, 26.0, true, th, |p, r, col| {
+        let s = egui::Stroke::new(1.4_f32, col);
+        let k = r.shrink(r.width() * 0.18);
+        p.line_segment([k.left_top(), k.right_bottom()], s);
+        p.line_segment([k.right_top(), k.left_bottom()], s);
+    });
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Close window")));
+    if r.on_hover_text(format!("{} ({})", t("Close window"), crate::ui::shortcuts::hint(crate::ui::shortcuts::Action::CloseWindow))).clicked() {
         ev.push(PaneEvent::ClosePane);
     }
 }

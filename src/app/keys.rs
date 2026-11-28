@@ -450,7 +450,8 @@ impl App {
             return;
         }
         let lc = lc!(self);
-        if let Some(tab) = self.panes.get_mut(ts.side).map(|p| p.tab_mut()).filter(|t| t.uid == ts.uid) {
+        // Found by its uid wherever it is now: another tab may have come to the front.
+        if let Some(tab) = all_panes!(self).map(|p| p.tab_mut()).find(|t| t.uid == ts.uid) {
             tab.restore_filter(ts.before, &lc);
         }
     }
@@ -458,6 +459,11 @@ impl App {
     /// The search box, in the lower right corner of its window.
     pub(super) fn type_search_ui(&mut self, ctx: &egui::Context) {
         let Some(ts) = &self.type_search else { return };
+        // Its window was closed (by mouse) or moved away this frame: the search ends.
+        if self.panes.get(ts.side).is_none_or(|p| p.tab().uid != ts.uid) {
+            self.end_type_search(false);
+            return;
+        }
         let Some(&(_, rect)) = self.pane_rects.iter().find(|(s, _)| *s == ts.side) else { return };
         let th = self.theme;
         let tab = self.panes[ts.side].tab();
