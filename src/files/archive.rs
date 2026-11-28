@@ -688,6 +688,17 @@ impl<R: Read> Read for ProgressReader<'_, R> {
 
 /// Skip a file that exists already when the policy says so (`None`), before it is unpacked.
 /// Where it finally goes is decided once it is complete (`safefs::place`).
+/// Make the folder `out` (and those above it) for an archive's folder entry. True when
+/// it was not there before: only then is it the extraction's to mark or set up, while a
+/// folder already there is the user's and is left as it is.
+fn make_dir(out: &Path) -> std::io::Result<bool> {
+    if out.is_dir() {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(out)?;
+    Ok(true)
+}
+
 fn resolve_out(out: PathBuf, policy: Conflict) -> Option<PathBuf> {
     (policy != Conflict::Skip || !safefs::exists(&out)).then_some(out)
 }
@@ -809,8 +820,9 @@ pub fn extract(path: &Path, dest: &Path, selection: &[String], strip: &str, poli
                 let mut f = opened.map_err(zip_err)?;
                 progress.set_current(&name);
                 if f.is_dir() {
-                    std::fs::create_dir_all(&out).map_err(es)?;
-                    quarantine.mark(&out);
+                    if make_dir(&out).map_err(es)? {
+                        quarantine.mark(&out);
+                    }
                 } else {
                     let Some(out) = resolve_out(out, policy) else {
                         progress.add(f.size());
@@ -847,8 +859,9 @@ pub fn extract(path: &Path, dest: &Path, selection: &[String], strip: &str, poli
                 if let Some(out) = out_path(dest, &name, strip) {
                     progress.set_current(&name);
                     if entry.is_directory() {
-                        let _ = std::fs::create_dir_all(&out);
-                        quarantine.mark(&out);
+                        if make_dir(&out).unwrap_or(false) {
+                            quarantine.mark(&out);
+                        }
                     } else if let Some(out) = resolve_out(out, policy) {
                         let mut whole = SevenzWhole { inner: reader, left: entry.size(), short: &short };
                         let placed = write_temp(&mut whole, &out, progress).and_then(|tmp| {
@@ -888,8 +901,9 @@ pub fn extract(path: &Path, dest: &Path, selection: &[String], strip: &str, poli
                 }
                 arch = match target {
                     Some(out) if e.is_directory() => {
-                        std::fs::create_dir_all(&out).map_err(es)?;
-                        quarantine.mark(&out);
+                        if make_dir(&out).map_err(es)? {
+                            quarantine.mark(&out);
+                        }
                         header.skip().map_err(rar_err)?
                     }
                     Some(out) => {
@@ -937,9 +951,18 @@ pub fn extract(path: &Path, dest: &Path, selection: &[String], strip: &str, poli
                 progress.set_current(&name);
                 // Old archives mark a folder only by its trailing slash.
                 if kind.is_dir() || e.path_bytes().ends_with(b"/") {
-                    std::fs::create_dir_all(&out).map_err(es)?;
-                    e.unpack(&out).map_err(es)?;
-                    quarantine.mark(&out);
+                    // A folder already there is the user's: its permissions stay as they
+                    // are (tar's own `unpack` would set the archive's on it). A new one
+                    // gets the archive's, always open to its owner, so that what goes
+                    // inside it can be written.
+                    if make_dir(&out).map_err(es)? {
+                        #[cfg(unix)]
+                        if let Ok(mode) = e.header().mode() {
+                            use std::os::unix::fs::PermissionsExt;
+                            let _ = std::fs::set_permissions(&out, std::fs::Permissions::from_mode((mode & 0o777) | 0o700));
+                        }
+                        quarantine.mark(&out);
+                    }
                     continue;
                 }
                 let Some(out) = resolve_out(out, policy) else {
@@ -1560,6 +1583,39 @@ mod tests {
             }
         }
         b.finish().unwrap();
+    }
+
+    /// A folder already in the destination keeps its permissions whatever the archive's
+    /// folder entry says (tar's `unpack` would set them); a new one is made open to its
+    /// owner, so that a read-only folder in the archive still gets its files.
+    #[cfg(unix)]
+    #[test]
+    fn tar_leaves_existing_folders_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmpdir("tar-dir-perms");
+        let t = d.join("a.tar");
+        let mut b = tar::Builder::new(File::create(&t).unwrap());
+        for (name, mode) in [("Documents/", 0o777), ("locked/", 0o555)] {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Directory);
+            h.set_mode(mode);
+            h.set_size(0);
+            b.append_data(&mut h, name, std::io::empty()).unwrap();
+        }
+        let mut h = tar::Header::new_gnu();
+        h.set_mode(0o644);
+        h.set_size(2);
+        b.append_data(&mut h, "locked/f.txt", &b"hi"[..]).unwrap();
+        b.finish().unwrap();
+        drop(b);
+        let out = d.join("out");
+        std::fs::create_dir_all(out.join("Documents")).unwrap();
+        std::fs::set_permissions(out.join("Documents"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        extract(&t, &out, &[], "", Conflict::Rename, &Progress::default()).unwrap();
+        let mode = |p: &str| std::fs::metadata(out.join(p)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode("Documents"), 0o700, "the user's folder is not made world-writable");
+        assert_eq!(mode("locked"), 0o755, "a new folder: the archive's, open to its owner");
+        assert_eq!(std::fs::read(out.join("locked/f.txt")).unwrap(), b"hi");
     }
 
     #[test]
