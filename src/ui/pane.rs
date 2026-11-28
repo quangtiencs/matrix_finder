@@ -2859,6 +2859,9 @@ fn list_and_footer(ui: &mut egui::Ui, tab: &mut Tab, side: usize, c: &PaneUiCtx,
         let mut item = |ui: &mut egui::Ui, row: usize, rect: Rect, resp: egui::Response| {
             let tab = tab_ro;
             let e = &tab.entries[tab.view[row]];
+            // Named for screen readers (and tests): the file's name, selected when marked.
+            let (name, marked) = (e.name.clone(), tab.marked.contains(&e.name));
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, marked, name.clone()));
             if resp.drag_started() && !e.is_parent {
                 let items = if tab.marked.contains(&e.name) { tab.selection() } else { vec![e.clone()] };
                 drag_started = Some((row, items));
