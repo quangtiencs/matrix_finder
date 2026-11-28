@@ -411,11 +411,12 @@ impl TermSession {
     /// another program (ssh, python, vim, …) has the terminal.
     pub fn cd(&mut self, dir: &Path) -> bool {
         let d = dir.to_string_lossy();
-        let line = match self.shell_name().to_lowercase().as_str() {
-            "cmd" => format!("cd /d \"{d}\""),
-            "pwsh" | "powershell" => format!("Set-Location -LiteralPath '{}'", d.replace('\'', "''")),
-            "nu" | "nushell" => format!("cd \"{}\"", d.replace('\\', "\\\\").replace('"', "\\\"")),
-            _ => format!("cd {}", crate::terminal::sh_quote(&d)),
+        let shell = self.shell_name();
+        let quoted = crate::terminal::quote_for(&shell, &d);
+        let line = match shell.to_lowercase().as_str() {
+            "cmd" => format!("cd /d {quoted}"),
+            "pwsh" | "powershell" => format!("Set-Location -LiteralPath {quoted}"),
+            _ => format!("cd {quoted}"),
         };
         if !self.run_line(&line) {
             return false;
@@ -432,12 +433,13 @@ impl TermSession {
             return false;
         }
         let plain = !program.is_empty() && program.chars().all(|c| c.is_ascii_alphanumeric() || "/\\._-+:".contains(c));
-        let line = match self.shell_name().to_lowercase().as_str() {
+        let shell = self.shell_name();
+        let quoted = crate::terminal::quote_for(&shell, program);
+        let line = match shell.to_lowercase().as_str() {
             _ if plain => program.to_string(),
-            "cmd" => format!("\"{program}\""),
-            "pwsh" | "powershell" => format!("& '{}'", program.replace('\'', "''")),
-            "nu" | "nushell" => format!("^\"{}\"", program.replace('\\', "\\\\").replace('"', "\\\"")),
-            _ => crate::terminal::sh_quote(program),
+            "pwsh" | "powershell" => format!("& {quoted}"),
+            "nu" | "nushell" => format!("^{quoted}"),
+            _ => quoted,
         };
         self.run_line(&line)
     }

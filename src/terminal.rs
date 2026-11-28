@@ -149,12 +149,50 @@ pub fn external_argv(p: &TerminalProfile) -> Option<Vec<String>> {
     (!shell.is_empty()).then(|| vec![shell.to_string()])
 }
 
-/// Quote for POSIX sh.
+/// Quote for POSIX sh (bash, zsh, dash) and fish alike. Inside single quotes fish
+/// reads `\'` and `\\` as escapes where sh reads them as they are, so a name with a
+/// backslash before a quote could end the string early in fish and run the rest as a
+/// command. Quotes and backslashes are therefore written outside the single quotes,
+/// escaped, which every one of these shells reads the same.
 pub fn sh_quote(s: &str) -> String {
     if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+=:,@".contains(c)) {
         return s.to_string();
     }
-    format!("'{}'", s.replace('\'', "'\\''"))
+    let mut out = String::from("'");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("'\\\\'"),
+            '\'' => out.push_str("'\\''"),
+            _ => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Quote one argument for the shell `shell` (its program name: "zsh", "pwsh", …) to
+/// read at its prompt.
+pub fn quote_for(shell: &str, s: &str) -> String {
+    match shell.to_lowercase().as_str() {
+        // cmd has no escape inside quotes, and `"` cannot be in a Windows name.
+        "cmd" => format!("\"{s}\""),
+        // PowerShell ends a single-quoted string at any of its single quotes, the
+        // curly ones too; doubled, each is itself.
+        "pwsh" | "powershell" => {
+            let mut out = String::from("'");
+            for c in s.chars() {
+                if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+                    out.push(c);
+                }
+                out.push(c);
+            }
+            out.push('\'');
+            out
+        }
+        // In nu, a plain double-quoted string expands nothing; `\` and `"` are escaped.
+        "nu" | "nushell" => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
+        _ => sh_quote(s),
+    }
 }
 
 fn sh_join(argv: &[String]) -> String {
@@ -202,7 +240,10 @@ pub fn open_terminal_with(kind: TerminalKind, custom: &str, dir: &Path, run: Opt
                 if tok == "{cmd}" {
                     argv.extend(run.clone().unwrap_or_default());
                 } else {
-                    argv.push(tok.replace("{dir}", &d).replace("{cmd}", &run.as_deref().map(sh_join).unwrap_or_default()));
+                    // `{dir}` alone is one argument as it is; inside a longer one (a
+                    // command line, `sh -c "cd {dir} && …"`) it is quoted, as `{cmd}` is.
+                    let dir_text = if tok == "{dir}" { d.clone() } else { sh_quote(&d) };
+                    argv.push(tok.replace("{dir}", &dir_text).replace("{cmd}", &run.as_deref().map(sh_join).unwrap_or_default()));
                 }
             }
             let (prog, args) = argv.split_first().ok_or("Custom terminal command is empty")?;
@@ -441,5 +482,31 @@ mod tests {
     fn quoting() {
         assert_eq!(sh_quote("/usr/bin/fish"), "/usr/bin/fish");
         assert_eq!(sh_quote("it's here"), "'it'\\''s here'");
+        // A backslash before a quote ends a single-quoted string in fish: both are
+        // written outside the quotes.
+        assert_eq!(sh_quote("x\\'; touch PWN; #"), "'x'\\\\''\\''; touch PWN; #'");
+        assert_eq!(quote_for("fish", "a\\b"), "'a'\\\\'b'");
+        assert_eq!(quote_for("pwsh", "O\u{2019}Brien's"), "'O\u{2019}\u{2019}Brien''s'");
+        assert_eq!(quote_for("powershell", "$(calc).txt"), "'$(calc).txt'");
+        assert_eq!(quote_for("nu", "a\"b\\c"), "\"a\\\"b\\\\c\"");
+        assert_eq!(quote_for("cmd", "C:\\a b"), "\"C:\\a b\"");
+    }
+
+    /// The quoted names read back as they were, in every shell found on this computer
+    /// (sh, bash, zsh, dash, fish; those missing are skipped).
+    #[cfg(unix)]
+    #[test]
+    fn quoted_names_read_back_in_each_shell() {
+        let names = ["plain", "it's", "x\\'; echo INJECTED; #", "a\\\\b", "$(echo no)", "`echo no`", "tab\tand space", "\\", "'", "Thư mục"];
+        for shell in ["sh", "bash", "zsh", "dash", "fish"] {
+            if std::process::Command::new(shell).arg("-c").arg("true").output().is_err() {
+                continue;
+            }
+            for name in names {
+                let line = format!("printf '%s' {}", quote_for(shell, name));
+                let out = std::process::Command::new(shell).arg("-c").arg(&line).output().unwrap();
+                assert_eq!(String::from_utf8_lossy(&out.stdout), name, "{shell}: {line}");
+            }
+        }
     }
 }

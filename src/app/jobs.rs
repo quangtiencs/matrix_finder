@@ -423,7 +423,9 @@ impl App {
             if self.dialog.is_some() {
                 return;
             }
-            let text = dropped.iter().map(|p| quote_dropped(&p.to_string_lossy())).collect::<Vec<_>>().join(" ");
+            // Quoted for the shell of that terminal (PowerShell is not cmd, fish not sh).
+            let shell = term.shell_name();
+            let text = dropped.iter().map(|p| quote_dropped(&shell, &p.to_string_lossy())).collect::<Vec<_>>().join(" ");
             if !crate::terminal::view::is_typeable(&text) {
                 self.toast(t("A dropped name has control characters: it is not typed into the terminal"), true);
                 return;
@@ -471,18 +473,13 @@ impl App {
     }
 }
 
-/// A dropped file's path as typed in a terminal: quoted when it has spaces or other
-/// characters the shell would read.
-fn quote_dropped(path: &str) -> String {
-    if cfg!(windows) {
-        if path.contains([' ', '&', '(', ')', '^', ';', ',', '\'', '%', '!']) {
-            format!("\"{path}\"")
-        } else {
-            path.to_string()
-        }
-    } else {
-        terminal::sh_quote(path)
+/// A dropped file's path as typed in a terminal running `shell`: as it is when no
+/// shell reads anything in it, else quoted for that shell.
+fn quote_dropped(shell: &str, path: &str) -> String {
+    if !path.is_empty() && path.chars().all(|c| c.is_alphanumeric() || "/\\._-+:".contains(c)) {
+        return path.to_string();
     }
+    terminal::quote_for(shell, path)
 }
 
 fn pause_icon(p: &egui::Painter, r: egui::Rect, c: egui::Color32) {
