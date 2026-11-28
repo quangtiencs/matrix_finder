@@ -228,6 +228,8 @@ fn copy_file_inner(src: &Path, w: &mut std::fs::File, p: &Progress) -> Res<u64> 
         copied += n as u64;
         p.add(n as u64);
     }
+    #[cfg(target_os = "macos")]
+    copy_extended_attributes(&r, w);
     if let Ok(meta) = r.metadata() {
         let _ = w.set_permissions(meta.permissions());
         if let Ok(m) = meta.modified() {
@@ -235,6 +237,32 @@ fn copy_file_inner(src: &Path, w: &mut std::fs::File, p: &Progress) -> Res<u64> 
         }
     }
     Ok(copied)
+}
+
+/// macOS: the extended attributes and ACL of `src` onto `dst` (Finder tags and comments,
+/// "where from", a resource fork), as Finder copies them. A move to another disk
+/// deletes the original, so what is not copied is lost.
+#[cfg(target_os = "macos")]
+fn copy_extended_attributes(src: &std::fs::File, dst: &std::fs::File) {
+    use std::os::fd::AsRawFd;
+    // SAFETY: both descriptors are open for the duration of the call; no state is passed.
+    unsafe { libc::fcopyfile(src.as_raw_fd(), dst.as_raw_fd(), std::ptr::null_mut(), libc::COPYFILE_ACL | libc::COPYFILE_XATTR) };
+}
+
+/// A folder made by a copy gets what its source has: permissions (a private folder stays
+/// private), modification time and, on macOS, extended attributes. Set once what is in
+/// it is copied, so that a read-only folder can still be filled.
+fn copy_folder_metadata(src: &Path, dst: &Path, meta: &std::fs::Metadata) {
+    #[cfg(unix)]
+    if let (Ok(s), Ok(d)) = (std::fs::File::open(src), std::fs::File::open(dst)) {
+        #[cfg(target_os = "macos")]
+        copy_extended_attributes(&s, &d);
+        if let Ok(m) = meta.modified() {
+            let _ = d.set_modified(m);
+        }
+        drop(s);
+    }
+    let _ = std::fs::set_permissions(dst, meta.permissions());
 }
 
 /// `p` with its folder resolved through symlinks, but not `p` itself.
@@ -271,10 +299,27 @@ fn copy_local_recursive(src: &Path, dst: &Path, policy: Conflict, mut gone: Opti
     p.check()?;
     let meta = std::fs::symlink_metadata(src).map_err(es)?;
     if meta.is_dir() {
+        // "Keep both": a folder of that name already there stays as it is, and this one
+        // goes beside it as `name (1)` (it was merged into it).
+        let renamed;
+        let dst = if policy == Conflict::Rename && safefs::exists(dst) {
+            // The whole name, numbered: a folder has no extension (`my.photos (1)`).
+            let name = dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let parent = dst.parent().unwrap_or(Path::new(""));
+            renamed = (1..).map(|n| parent.join(format!("{name} ({n})"))).find(|c| !safefs::exists(c)).unwrap_or_else(|| dst.to_path_buf());
+            renamed.as_path()
+        } else {
+            dst
+        };
+        // A folder already there is the user's: it keeps what it has.
+        let made = !dst.exists();
         std::fs::create_dir_all(dst).map_err(es)?;
         let mut complete = true;
         for e in std::fs::read_dir(src).map_err(es)?.flatten() {
             complete &= copy_local_recursive(&e.path(), &dst.join(e.file_name()), policy, gone.as_deref_mut(), written, p)?;
+        }
+        if made {
+            copy_folder_metadata(src, dst, &meta);
         }
         if let Some(g) = gone.filter(|_| complete) {
             g.push((src.to_path_buf(), true));
@@ -285,6 +330,11 @@ fn copy_local_recursive(src: &Path, dst: &Path, policy: Conflict, mut gone: Opti
     if policy == Conflict::Skip && safefs::exists(dst) || safefs::exists(dst) && same_entry(src, dst) {
         p.add(meta.len());
         return Ok(false);
+    }
+    // A pipe would block the copy until something writes to it (Cancel could not stop
+    // it); a socket or a device has no contents to copy.
+    if !meta.is_file() && !meta.file_type().is_symlink() {
+        return Err(format!("{}: {}", t("Not a regular file (a pipe, socket or device): not copied"), src.display()));
     }
     p.set_current(&src.to_string_lossy());
     #[cfg(unix)]
@@ -731,6 +781,59 @@ mod tests {
         );
         assert!(r.is_err());
         assert!(!base.join("dst/big.bin").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// "Keep both" puts a folder beside one of the same name, instead of into it.
+    #[test]
+    fn keep_both_keeps_folders_apart() {
+        let base = std::env::temp_dir().join(format!("matrix_finder-keepboth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("src/photos")).unwrap();
+        std::fs::create_dir_all(base.join("dst/photos")).unwrap();
+        std::fs::write(base.join("src/photos/a.jpg"), "new").unwrap();
+        std::fs::write(base.join("dst/photos/a.jpg"), "old").unwrap();
+        let item = Item { name: "photos".into(), is_dir: true, size: 0 };
+        transfer(Endpoint::Local(base.join("src")), vec![item], Endpoint::Local(base.join("dst")), false, Conflict::Rename, &Progress::default()).unwrap();
+        assert_eq!(std::fs::read_to_string(base.join("dst/photos/a.jpg")).unwrap(), "old");
+        assert_eq!(std::fs::read_dir(base.join("dst/photos")).unwrap().count(), 1, "nothing added into it");
+        assert_eq!(std::fs::read_to_string(base.join("dst/photos (1)/a.jpg")).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A copied folder keeps its permissions and date (a private folder stays private); a
+    /// pipe inside stops the copy with a message instead of blocking it for good.
+    #[cfg(unix)]
+    #[test]
+    fn copied_folders_keep_their_permissions_and_pipes_are_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("matrix_finder-dirmeta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("private/inner")).unwrap();
+        std::fs::create_dir_all(base.join("dst")).unwrap();
+        std::fs::write(base.join("private/inner/a.txt"), "a").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        std::fs::File::open(base.join("private")).unwrap().set_modified(old).unwrap();
+        std::fs::set_permissions(base.join("private"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(base.join("private/inner"), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let item = |name: &str| Item { name: name.into(), is_dir: true, size: 0 };
+        transfer(Endpoint::Local(base.clone()), vec![item("private")], Endpoint::Local(base.join("dst")), false, Conflict::Rename, &Progress::default())
+            .unwrap();
+        let meta = |p: &str| std::fs::metadata(base.join(p)).unwrap();
+        assert_eq!(meta("dst/private").permissions().mode() & 0o777, 0o700);
+        assert_eq!(meta("dst/private/inner").permissions().mode() & 0o777, 0o500, "set after its file was copied in");
+        assert_eq!(std::fs::read_to_string(base.join("dst/private/inner/a.txt")).unwrap(), "a");
+        assert_eq!(meta("dst/private").modified().unwrap(), old);
+        // A named pipe: refused at once.
+        std::fs::create_dir_all(base.join("piped")).unwrap();
+        let fifo = std::ffi::CString::new(base.join("piped/fifo").to_string_lossy().as_bytes()).unwrap();
+        // SAFETY: a valid, NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let r = transfer(Endpoint::Local(base.clone()), vec![item("piped")], Endpoint::Local(base.join("dst")), false, Conflict::Rename, &Progress::default());
+        assert!(r.is_err_and(|e| e.contains("pipe")));
+        for p in ["dst/private/inner", "private/inner"] {
+            std::fs::set_permissions(base.join(p), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 

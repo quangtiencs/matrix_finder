@@ -48,6 +48,11 @@ pub fn run(profile: &BackupProfile, p: &Progress) -> Res<String> {
         if !s.exists() {
             return Err(format!("Source does not exist: {}", s.display()));
         }
+        // An empty folder is most often a drive that is not connected (its mount point
+        // is left): the backup would be empty, and rotation would then remove good ones.
+        if s.is_dir() && std::fs::read_dir(s).map_err(es)?.next().is_none() {
+            return Err(format!("Source folder is empty (is its drive connected?): {}", s.display()));
+        }
     }
     let excludes = build_globset(&profile.excludes)?;
     let dest_dir = destination_path(profile);
@@ -85,9 +90,20 @@ fn is_date_stamp(s: &str) -> bool {
     b.len() == 15 && b[8] == b'-' && b.iter().enumerate().all(|(i, c)| i == 8 || c.is_ascii_digit())
 }
 
+/// Whether the archive `path` is a backup of `profile`: its manifest names this profile
+/// and its sources. Another profile can write the same file names (two left with the
+/// default name, or names that differ only in characters a file name cannot have).
+/// An archive whose manifest cannot be read is not counted, so it is never removed.
+fn made_by(profile: &BackupProfile, path: &Path) -> bool {
+    let Ok(bytes) = archive::read_entry(path, MANIFEST, 1024 * 1024) else { return false };
+    let Ok(m) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
+    m["profile"].as_str() == Some(profile.name.as_str()) && m["sources"] == serde_json::json!(profile.sources)
+}
+
 /// Remove older archives of the same profile beyond `keep_last`. Only names that are
 /// exactly this profile's template with a date in it count: other profiles can share
-/// the folder and the prefix (`Docs-…` and `Docs-old-…`), and so can the user's own files.
+/// the folder and the prefix (`Docs-…` and `Docs-old-…`), and so can the user's own files;
+/// and only archives whose manifest says they are this profile's.
 fn rotate(profile: &BackupProfile, dir: &Path, newest: &Path) {
     let sample = file_name(profile, "\u{0}");
     let Some((prefix, suffix)) = sample.split_once('\u{0}') else { return };
@@ -100,6 +116,7 @@ fn rotate(profile: &BackupProfile, dir: &Path, newest: &Path) {
             let date = n.strip_prefix(prefix)?.strip_suffix(suffix)?;
             is_date_stamp(date).then(|| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path()))
         })
+        .filter(|(_, p)| p == newest || made_by(profile, p))
         .collect();
     found.sort_by(|a, b| b.0.cmp(&a.0));
     for (_, p) in found.into_iter().skip(profile.keep_last) {
@@ -177,6 +194,13 @@ impl BackupUi {
                     ui.horizontal(|ui| {
                         if ui.button("➕").on_hover_text(t("New profile")).clicked() {
                             let mut p = BackupProfile::default();
+                            // A name of its own: backups are told apart by it.
+                            let base = p.name.clone();
+                            let mut n = 2;
+                            while profiles.iter().any(|q| q.name == p.name) {
+                                p.name = format!("{base} {n}");
+                                n += 1;
+                            }
                             if let Some(d) = current_dir {
                                 p.sources.push(d.to_string_lossy().to_string());
                             }
@@ -408,6 +432,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// An empty source folder (most often a drive that is not connected) stops the backup
+    /// before anything is written or rotated.
+    #[test]
+    fn an_empty_source_stops_the_backup() {
+        let base = std::env::temp_dir().join(format!("matrix_finder-bk-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("mnt")).unwrap();
+        let profile = BackupProfile {
+            sources: vec![base.join("mnt").to_string_lossy().to_string()],
+            destination: base.join("out").to_string_lossy().to_string(),
+            keep_last: 1,
+            ..Default::default()
+        };
+        let e = run(&profile, &Progress::default()).unwrap_err();
+        assert!(e.contains("empty"), "{e}");
+        assert!(!base.join("out").exists() || std::fs::read_dir(base.join("out")).unwrap().next().is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn paths_with_the_home_folder() {
         let home = Some(Path::new("/home/me"));
@@ -423,19 +466,48 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("matrix_finder-bk-rotate-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let profile = BackupProfile { name: "Docs".into(), keep_last: 1, ..Default::default() };
-        let names = ["Docs-20200101-000000.zip", "Docs-20210101-000000.zip", "Docs-old-20200101-000000.zip", "Docs-notes.zip", "Docs-20200101.zip"];
+        let profile = BackupProfile { name: "Docs".into(), sources: vec!["/data/docs".into()], keep_last: 1, ..Default::default() };
+        // A backup archive whose manifest names `profile` and `sources`.
+        let backup = |path: &Path, profile: &str, sources: &[&str]| {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+            z.start_file(MANIFEST, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut z, serde_json::json!({ "profile": profile, "sources": sources }).to_string().as_bytes()).unwrap();
+            z.finish().unwrap();
+        };
+        let names = [
+            ("Docs-20200101-000000.zip", "Docs", vec!["/data/docs"]),
+            ("Docs-20210101-000000.zip", "Docs", vec!["/data/docs"]),
+            ("Docs-old-20200101-000000.zip", "Docs", vec!["/data/docs"]),
+            ("Docs-notes.zip", "Docs", vec!["/data/docs"]),
+            ("Docs-20200101.zip", "Docs", vec!["/data/docs"]),
+            // The same file names from another profile: not this one's to remove.
+            ("Docs-20190101-000000.zip", "Docs", vec!["/data/photos"]),
+            ("Docs-20180101-000000.zip", "Docs?", vec!["/data/docs"]),
+        ];
         let base = std::time::SystemTime::now() - std::time::Duration::from_secs(1000);
-        for (i, n) in names.iter().enumerate() {
-            let f = std::fs::File::create(dir.join(n)).unwrap();
-            f.set_modified(base + std::time::Duration::from_secs(i as u64)).unwrap();
+        for (i, (n, p, src)) in names.iter().enumerate() {
+            backup(&dir.join(n), p, src);
+            std::fs::File::options().write(true).open(dir.join(n)).unwrap().set_modified(base + std::time::Duration::from_secs(i as u64)).unwrap();
         }
+        // Not an archive at all: kept.
+        std::fs::write(dir.join("Docs-20170101-000000.zip"), "").unwrap();
         let newest = dir.join("Docs-20250101-120000.zip");
-        std::fs::write(&newest, "").unwrap();
+        backup(&newest, "Docs", &["/data/docs"]);
         rotate(&profile, &dir, &newest);
         let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
         left.sort();
-        assert_eq!(left, ["Docs-20200101.zip", "Docs-20250101-120000.zip", "Docs-notes.zip", "Docs-old-20200101-000000.zip"]);
+        assert_eq!(
+            left,
+            [
+                "Docs-20170101-000000.zip",
+                "Docs-20180101-000000.zip",
+                "Docs-20190101-000000.zip",
+                "Docs-20200101.zip",
+                "Docs-20250101-120000.zip",
+                "Docs-notes.zip",
+                "Docs-old-20200101-000000.zip"
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

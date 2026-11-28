@@ -394,6 +394,9 @@ pub fn apply(
     }
     let mut done = Vec::new();
     let mut errors = Vec::new();
+    // Names still held by items whose rename failed: they stay where they are, so their
+    // name is taken, whatever a listing taken before (on a server) says.
+    let mut stuck: std::collections::HashSet<String> = std::collections::HashSet::new();
     while !todo.is_empty() {
         // An item can go once no other item is still under its target name.
         let free = |(_, cur, target): &(String, String, String), held: &HashMap<String, usize>| {
@@ -413,6 +416,7 @@ pub fn apply(
                 Err(e) => {
                     // It keeps its name; the others of its cycle then find it taken.
                     *held.entry(key(&cur)).or_default() -= 1;
+                    stuck.insert(key(&cur));
                     todo.remove(j);
                     errors.push(format!("{orig} → {target}: {e}"));
                 }
@@ -425,16 +429,26 @@ pub fn apply(
             *held.entry(key(&cur)).or_default() -= 1;
         }
         // Taken by a file outside the batch? (A change of letter case only is the same file.)
-        let result = if key(&cur) != key(&target) && exists(&target) { Err(t("Already exists")) } else { rename(&cur, &target) };
+        let taken = |n: &str, stuck: &std::collections::HashSet<String>, exists: &mut dyn FnMut(&str) -> bool| stuck.contains(&key(n)) || exists(n);
+        let result = if key(&cur) != key(&target) && taken(&target, &stuck, &mut exists) { Err(t("Already exists")) } else { rename(&cur, &target) };
         match result {
             Ok(()) => done.push((orig, target)),
-            Err(e) if cur == orig => errors.push(format!("{orig} → {target}: {e}")),
+            Err(e) if cur == orig => {
+                stuck.insert(key(&orig));
+                errors.push(format!("{orig} → {target}: {e}"));
+            }
             Err(e) => {
                 // Back from the temporary name, if its old name is still free.
-                let back = if exists(&orig) { Err(t("Already exists")) } else { rename(&cur, &orig) };
+                let back = if taken(&orig, &stuck, &mut exists) { Err(t("Already exists")) } else { rename(&cur, &orig) };
                 errors.push(match back {
-                    Ok(()) => format!("{orig} → {target}: {e}"),
-                    Err(_) => format!("{orig} → {target}: {e} ({}: {cur})", t("it is now named")),
+                    Ok(()) => {
+                        stuck.insert(key(&orig));
+                        format!("{orig} → {target}: {e}")
+                    }
+                    Err(_) => {
+                        stuck.insert(key(&cur));
+                        format!("{orig} → {target}: {e} ({}: {cur})", t("it is now named"))
+                    }
                 });
             }
         }
@@ -605,6 +619,40 @@ mod tests {
         assert!(done.is_empty(), "{done:?}");
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert_eq!(dir, HashSet::from(["a".to_string(), "b".to_string()]));
+    }
+
+    /// On a server, a rename replaces what is there and "exists" is a listing taken
+    /// before, without the batch's own names: an item whose rename failed still holds
+    /// its name, and nothing may be renamed onto it.
+    #[test]
+    fn a_failed_rename_on_a_server_keeps_its_name_taken() {
+        use std::collections::HashMap;
+        for (pairs, fail) in [
+            // Renumbering: 2 → 3 fails, then 1 → 2 must not replace 2.
+            (vec![("1", "2"), ("2", "3")], ("2", "3")),
+            // A swap whose step aside fails.
+            (vec![("a", "b"), ("b", "a")], ("*", "*")),
+        ] {
+            let pairs: Vec<(String, String)> = pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+            let files = std::cell::RefCell::new(pairs.iter().map(|(a, _)| (a.clone(), format!("contents of {a}"))).collect::<HashMap<String, String>>());
+            let listed: HashSet<String> = HashSet::new();
+            let (_, errors) = apply(
+                &pairs,
+                |f, to| {
+                    if (fail.0 == "*" || fail.0 == f) && (fail.1 == "*" || fail.1 == to) {
+                        return Err("550 refused".into());
+                    }
+                    let mut d = files.borrow_mut();
+                    let v = d.remove(f).ok_or("gone")?;
+                    d.insert(to.to_string(), v); // replaces, as FTP's RNTO does
+                    Ok(())
+                },
+                |n| listed.contains(n),
+            );
+            assert!(!errors.is_empty());
+            let d = files.into_inner();
+            assert_eq!(d.len(), pairs.len(), "nothing replaced: {d:?}");
+        }
     }
 
     #[test]

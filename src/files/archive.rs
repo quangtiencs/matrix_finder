@@ -688,6 +688,24 @@ impl<R: Read> Read for ProgressReader<'_, R> {
 
 /// Skip a file that exists already when the policy says so (`None`), before it is unpacked.
 /// Where it finally goes is decided once it is complete (`safefs::place`).
+/// What one extraction has written: by name, and by file (see `safefs::Written`).
+#[derive(Default)]
+struct Extracted {
+    files: crate::files::safefs::Written,
+    names: std::collections::HashSet<PathBuf>,
+}
+
+/// Put an extracted entry at `out`. A name the archive has twice is replaced by its later
+/// entry, as tar does; a file written under another name (one differing in case only, on a
+/// disk that ignores it) is kept, and this one gets a free name.
+fn commit_entry(tmp: TempFile, out: &Path, policy: Conflict, done: &mut Extracted) -> std::io::Result<Option<PathBuf>> {
+    if done.names.insert(out.to_path_buf()) {
+        tmp.commit(out, policy, Some(&mut done.files))
+    } else {
+        tmp.commit(out, policy, None)
+    }
+}
+
 /// Make the folder `out` (and those above it) for an archive's folder entry. True when
 /// it was not there before: only then is it the extraction's to mark or set up, while a
 /// folder already there is the user's and is left as it is.
@@ -785,6 +803,9 @@ impl Quarantine {
 /// stripping the `strip` prefix (the directory currently browsed). `policy` decides what
 /// happens to files that already exist.
 pub fn extract(path: &Path, dest: &Path, selection: &[String], strip: &str, policy: Conflict, progress: &Progress) -> Res<()> {
+    // What this extraction wrote is never overwritten by it under another name: `Makefile`
+    // and `makefile` land on a disk that ignores case as two files.
+    let mut written = Extracted::default();
     let fmt = ArchiveFormat::detect(path).ok_or("Unknown archive format")?;
     std::fs::create_dir_all(dest).map_err(es)?;
     let real_dest = dest.canonicalize().map_err(es)?;
@@ -836,7 +857,7 @@ pub fn extract(path: &Path, dest: &Path, selection: &[String], strip: &str, poli
                         // Never setuid, setgid or sticky bits from an archive.
                         let _ = std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(mode & 0o777));
                     }
-                    tmp.commit(&out, policy, None).map_err(es)?;
+                    commit_entry(tmp, &out, policy, &mut written).map_err(es)?;
                 }
             }
         }
@@ -866,7 +887,7 @@ pub fn extract(path: &Path, dest: &Path, selection: &[String], strip: &str, poli
                         let mut whole = SevenzWhole { inner: reader, left: entry.size(), short: &short };
                         let placed = write_temp(&mut whole, &out, progress).and_then(|tmp| {
                             quarantine.mark(tmp.path());
-                            tmp.commit(&out, policy, None).map_err(es)
+                            commit_entry(tmp, &out, policy, &mut written).map_err(es)
                         });
                         if let Err(e) = placed {
                             err = Some(e);
@@ -924,7 +945,7 @@ pub fn extract(path: &Path, dest: &Path, selection: &[String], strip: &str, poli
                             }
                         }
                         quarantine.mark(tmp.path());
-                        tmp.commit(&out, policy, None).map_err(es)?;
+                        commit_entry(tmp, &out, policy, &mut written).map_err(es)?;
                         progress.add(size);
                         next
                     }
@@ -1012,7 +1033,7 @@ pub fn extract(path: &Path, dest: &Path, selection: &[String], strip: &str, poli
                     tmp
                 };
                 quarantine.mark(tmp.path());
-                tmp.commit(&out, policy, None).map_err(es)?;
+                commit_entry(tmp, &out, policy, &mut written).map_err(es)?;
             }
         }
         ArchiveFormat::Gz | ArchiveFormat::Xz | ArchiveFormat::Zst | ArchiveFormat::Bz2 => {
@@ -1115,6 +1136,9 @@ pub struct Item {
     pub name: String,
     pub is_dir: bool,
     pub size: u64,
+    /// A symbolic link stored as a link (its target): one to a folder, or a broken one.
+    /// A link to a file is stored as that file.
+    pub link: Option<PathBuf>,
 }
 
 /// Walk `sources` and produce archive items named relative to each source's parent.
@@ -1125,6 +1149,8 @@ pub struct Item {
 pub fn collect_items(sources: &[PathBuf], exclude: Option<&GlobSet>, progress: Option<&Progress>) -> Res<Vec<Item>> {
     let mut out = Vec::new();
     let mut unreadable = Vec::new();
+    // Pipes, sockets and devices: no contents to store, and not to be left out unsaid.
+    let mut special = Vec::new();
     for src in sources {
         let base = src.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         let walker = walkdir::WalkDir::new(src).follow_links(false).into_iter();
@@ -1155,21 +1181,32 @@ pub fn collect_items(sources: &[PathBuf], exclude: Option<&GlobSet>, progress: O
                 continue;
             }
             let ft = e.file_type();
-            if ft.is_dir() {
-                out.push(Item { src: e.path().to_path_buf(), name, is_dir: true, size: 0 });
-            } else if let Ok(meta) = std::fs::metadata(e.path()) {
-                if meta.is_file() {
-                    out.push(Item { src: e.path().to_path_buf(), name, is_dir: false, size: meta.len() });
-                }
+            let item = |is_dir, size, link| Item { src: e.path().to_path_buf(), name: name.clone(), is_dir, size, link };
+            match std::fs::metadata(e.path()) {
+                _ if ft.is_dir() => out.push(item(true, 0, None)),
+                Ok(meta) if meta.is_file() => out.push(item(false, meta.len(), None)),
+                // A link to a folder (not followed: it could lead anywhere, or in a loop) or a
+                // broken one: kept as a link, as `tar` and `rsync -a` keep it.
+                _ if ft.is_symlink() => match std::fs::read_link(e.path()) {
+                    Ok(target) => out.push(item(false, 0, Some(target))),
+                    Err(_) => unreadable.push(e.path().display().to_string()),
+                },
+                _ => special.push(e.path().display().to_string()),
             }
             if let Some(p) = progress {
                 p.set_current(&e.path().to_string_lossy());
             }
         }
     }
-    match unreadable.as_slice() {
-        [] => Ok(out),
-        [first, ..] => Err(format!("Cannot read {} item(s), such as {first}. Nothing was archived. Fix the permissions or exclude them.", unreadable.len())),
+    match (unreadable.as_slice(), special.as_slice()) {
+        ([], []) => Ok(out),
+        ([first, ..], _) => {
+            Err(format!("Cannot read {} item(s), such as {first}. Nothing was archived. Fix the permissions or exclude them.", unreadable.len()))
+        }
+        ([], [first, ..]) => Err(format!(
+            "{} item(s) are pipes, sockets or devices, such as {first}: they have no contents to archive. Nothing was archived. Exclude them.",
+            special.len()
+        )),
     }
 }
 
@@ -1230,7 +1267,7 @@ pub fn create(
             write_tar(enc, &items, extra, progress)?.finish().map_err(es).and_then(flush)
         }
         ArchiveFormat::Gz | ArchiveFormat::Xz | ArchiveFormat::Zst | ArchiveFormat::Bz2 => {
-            let files: Vec<&Item> = items.iter().filter(|i| !i.is_dir).collect();
+            let files: Vec<&Item> = items.iter().filter(|i| !i.is_dir && i.link.is_none()).collect();
             if files.len() != 1 || items.len() != 1 {
                 return Err(format!(".{} compresses a single file. Use .tar.{} for folders or multiple files.", fmt.extension(), fmt.extension()));
             }
@@ -1274,7 +1311,9 @@ fn create_zip(items: &[Item], extra: &[(String, Vec<u8>)], f: &mut File, level: 
             use std::os::unix::fs::PermissionsExt;
             opts = opts.unix_permissions(m.permissions().mode() & 0o7777);
         }
-        if it.is_dir {
+        if let Some(target) = &it.link {
+            z.add_symlink(it.name.as_str(), target.to_string_lossy(), opts).map_err(es)?;
+        } else if it.is_dir {
             z.add_directory(format!("{}/", it.name), opts).map_err(es)?;
         } else {
             opts = opts.large_file(it.size >= u32::MAX as u64);
@@ -1297,6 +1336,10 @@ fn create_zip(items: &[Item], extra: &[(String, Vec<u8>)], f: &mut File, level: 
 
 fn create_7z(items: &[Item], extra: &[(String, Vec<u8>)], f: &mut File, level: u32, progress: &Progress) -> Res<()> {
     use sevenz_rust2::{encoder_options::Lzma2Options, ArchiveEntry, ArchiveWriter};
+    // 7z has no links: one left out would make an incomplete archive pass for whole.
+    if let Some(it) = items.iter().find(|i| i.link.is_some()) {
+        return Err(format!("{}: {}", it.name, "a link to a folder, or a broken link, cannot be stored in a 7z archive. Choose zip or tar, or exclude it."));
+    }
     let mut w = ArchiveWriter::new(f).map_err(es)?;
     w.set_content_methods(vec![Lzma2Options::from_level(level).into()]);
     for it in items {
@@ -1325,7 +1368,15 @@ fn write_tar<W: Write>(w: W, items: &[Item], extra: &[(String, Vec<u8>)], progre
     for it in items {
         progress.check()?;
         progress.set_current(&it.name);
-        if it.is_dir {
+        if let Some(target) = &it.link {
+            let mut h = tar::Header::new_gnu();
+            if let Ok(meta) = std::fs::symlink_metadata(&it.src) {
+                h.set_metadata(&meta);
+            }
+            h.set_entry_type(tar::EntryType::Symlink);
+            h.set_size(0);
+            b.append_link(&mut h, &it.name, target).map_err(es)?;
+        } else if it.is_dir {
             b.append_dir(&it.name, &it.src).map_err(es)?;
         } else {
             let f = File::open(&it.src).map_err(es)?;
@@ -1583,6 +1634,51 @@ mod tests {
             }
         }
         b.finish().unwrap();
+    }
+
+    /// Two names that differ only in case both come out, also with Overwrite on a disk
+    /// that ignores case (the second replaced the first).
+    #[test]
+    fn case_twins_both_come_out() {
+        use tar::EntryType::Regular;
+        let d = tmpdir("tar-case");
+        let t = d.join("a.tar");
+        tar_with(&t, &[(Regular, "Makefile", "upper"), (Regular, "makefile", "lower")]);
+        let out = d.join("out");
+        extract(&t, &out, &[], "", Conflict::Overwrite, &Progress::default()).unwrap();
+        let mut got: Vec<String> = std::fs::read_dir(&out).unwrap().flatten().map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
+        got.sort();
+        assert_eq!(got, ["lower", "upper"]);
+    }
+
+    /// Links to folders and broken links are archived as links (they were left out, and
+    /// a backup missing them passed for complete); 7z, which has none, refuses them, and
+    /// a pipe stops the archive with a message.
+    #[cfg(unix)]
+    #[test]
+    fn links_to_folders_are_archived_as_links() {
+        let d = tmpdir("archive-links");
+        let src = d.join("src");
+        std::fs::create_dir_all(src.join("real")).unwrap();
+        std::fs::write(src.join("real/a.txt"), "a").unwrap();
+        std::os::unix::fs::symlink("real", src.join("to-folder")).unwrap();
+        std::os::unix::fs::symlink("missing", src.join("broken")).unwrap();
+        for fmt in [ArchiveFormat::Zip, ArchiveFormat::TarGz] {
+            let dest = d.join(format!("out.{}", fmt.extension()));
+            let made = create(std::slice::from_ref(&src), None, &dest, fmt, 6, &[], &Progress::default()).unwrap();
+            let names: Vec<String> = list(&made).unwrap().into_iter().map(|e| e.path).collect();
+            for n in ["src/real/a.txt", "src/to-folder", "src/broken"] {
+                assert!(names.iter().any(|x| x.trim_end_matches('/') == n), "{fmt:?}: {n} in {names:?}");
+            }
+        }
+        let e = create(std::slice::from_ref(&src), None, &d.join("out.7z"), ArchiveFormat::SevenZ, 6, &[], &Progress::default()).unwrap_err();
+        assert!(e.contains("7z"), "{e}");
+        assert!(!d.join("out.7z").exists());
+        let fifo = std::ffi::CString::new(src.join("pipe").to_string_lossy().as_bytes()).unwrap();
+        // SAFETY: a valid, NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let e = create(std::slice::from_ref(&src), None, &d.join("piped.zip"), ArchiveFormat::Zip, 6, &[], &Progress::default()).unwrap_err();
+        assert!(e.contains("pipes"), "{e}");
     }
 
     /// A folder already in the destination keeps its permissions whatever the archive's
