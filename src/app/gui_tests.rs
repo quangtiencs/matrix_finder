@@ -4191,7 +4191,10 @@ fn drives_section_follows_the_setting() {
     use egui::accesskit::Role;
     let d = demo_env();
     let mut h = app_harness(&settings("Breeze Light", &d), "gnome");
-    let root = crate::files::drives::list().into_iter().find(|x| x.mount == Path::new("/")).unwrap();
+    let mut root = crate::files::drives::list().into_iter().find(|x| x.mount == Path::new("/")).unwrap();
+    // The computer's own drive, whatever "/" is where the test runs (in a container it is
+    // an overlay the drive list takes for the system's).
+    root.system = false;
     let mut data = root.clone();
     data.mount = PathBuf::from("/System/Volumes/Data");
     data.system = true;

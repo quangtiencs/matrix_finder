@@ -1,8 +1,9 @@
-# Formatting, unit tests on Linux (x86_64 and arm64) and macOS, a build of the app
-# and its tests on Windows, and `cargo audit`. The GUI tests (#[ignore],
-# src/app/gui_tests.rs) need a GPU and are not run here. Windows is not a release
-# platform and several unit tests still assume Unix paths, so its tests are built but
-# not run. The weekly run catches new RustSec advisories between releases.
+# Formatting, unit tests on Linux (x86_64 and arm64) and macOS, the GUI tests on
+# Linux (#[ignore], src/app/gui_tests.rs: the real app driven headlessly, drawn by
+# Mesa's software Vulkan driver), a build of the app and its tests on Windows, and
+# `cargo audit`. Windows is not a release platform and several unit tests still assume
+# Unix paths, so its tests are built but not run. The weekly run catches new RustSec
+# advisories between releases.
 name: CI
 
 on:
@@ -66,6 +67,29 @@ jobs:
         if: matrix.os == 'ubuntu-24.04'
         # The license files of every target's crates (Windows and macOS ones too).
         run: cargo fetch --locked && python3 scripts/third-party-licenses.py --check
+
+  gui:
+    name: GUI tests (Linux, software rendering)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # lavapipe (mesa-vulkan-drivers) draws without a GPU; zsh and python3 run the
+      # programs the terminal tests start.
+      - name: System packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config libssl-dev mesa-vulkan-drivers libvulkan1 zsh python3
+      - name: Rust
+        run: rustup update --no-self-update stable && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # One at a time: they share a demo folder. The screenshot scenes are left out (they
+      # rewrite docs/).
+      - name: GUI tests
+        env:
+          MATRIX_FINDER_DEMO_ROOT: ${{ runner.temp }}/matrix_finder-demo
+          SHELL: /bin/bash
+        run: |
+          cargo test --locked app::gui_tests:: -- --ignored --skip export_screenshots --skip export_assets --test-threads=1
 
   audit:
     name: Security audit
