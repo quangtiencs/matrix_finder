@@ -205,6 +205,8 @@ impl App {
             .max_width(UPDATE_W)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
+                // Its own width, whatever the notes hold.
+                ui.set_width(UPDATE_W);
                 close |= chrome.dialog_title(ui, th, &title);
                 ui.label(RichText::new(format!("Matrix Finder {}", crate::system::update::version_text(r.version))).size(18.0).strong().color(th.strong()));
                 let mut line = format!("{} {}", t("You have"), env!("CARGO_PKG_VERSION"));

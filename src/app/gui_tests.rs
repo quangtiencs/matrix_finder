@@ -6624,8 +6624,9 @@ fn dialogs_open_centred_and_the_update_notice_keeps_its_width() {
     h.state_mut().show_about = false;
     // Release notes as published: their Install section (a long command) is left out.
     let notes_src = format!(
-        "Clearer text.\n\n## Install\n\n```bash\ncurl -fsSL https://example.com/{}/install.sh | bash\n```\n\n## Changes\n\n- **Inter** is the new interface font.\n- Dialogs open centred.\n\n```bash\nmake {}\n```\n",
+        "Clearer text.\n\n## Install\n\n```bash\ncurl -fsSL https://example.com/{}/install.sh | bash\n```\n\n## Changes\n\n- **Inter** is the new interface font.\n- Dialogs open centred.\n- **A long change**: {}\n\n```bash\nmake {}\n```\n",
         "x".repeat(200),
+        "a change told in many words, ".repeat(12),
         "y".repeat(200)
     );
     let r = crate::system::update::Release {

@@ -317,7 +317,9 @@ pub fn markdown_ui(ui: &mut egui::Ui, blocks: &[MdBlock], theme: &Theme) {
                     ui.add_space(12.0 + *depth as f32 * 18.0);
                     ui.label(egui::RichText::new(marker).color(theme.accent));
                     let w = ui.available_width();
-                    ui.label(spans_job(spans, 14.0, theme, theme.text, w));
+                    // A label in a row does not wrap by itself: a long item would widen
+                    // the page (or the update notice) instead of going on to new lines.
+                    ui.add(egui::Label::new(spans_job(spans, 14.0, theme, theme.text, w)).wrap());
                 });
             }
             MdBlock::Code { lines, bg } => {
