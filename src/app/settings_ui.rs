@@ -399,8 +399,8 @@ fn font_picker(ui: &mut egui::Ui, th: &Theme, id_salt: &str, current: &str, buil
 /// Let the user pick an application; returns it ready to store as a program.
 /// The system's default browser, named.
 fn system_browser_label(ctx: &egui::Context) -> String {
-    match crate::system::defaultapps::system_app(ctx, "html") {
-        Some(Some(app)) => format!("{app} ({})", t("system default")),
+    match crate::system::defaultapps::system_browser(ctx) {
+        Some(Some((app, _))) => format!("{app} ({})", t("system default")),
         _ => t("System default"),
     }
 }
@@ -446,12 +446,16 @@ fn browser_combo(ui: &mut egui::Ui, th: &Theme, id: &str, value: &mut String, sy
 
 /// A list of `browser`'s profiles (read from its files) that sets `value` to the one
 /// chosen; empty: the browser's own choice. Greyed out for a browser without profiles.
+/// No browser is the system's default one, whose profiles are those of its program.
 fn profile_combo(ui: &mut egui::Ui, th: &Theme, id: &str, browser: &str, value: &mut String, width: f32) -> bool {
     use crate::system::browsers;
     let mut changed = false;
+    let system = browser.trim().is_empty();
+    let program = if system { crate::system::defaultapps::system_browser(ui.ctx()).flatten().map(|(_, p)| p).unwrap_or_default() } else { browser.to_string() };
+    let browser = program.as_str();
     if !browsers::has_profiles(browser) {
         let why =
-            if browser.trim().is_empty() { t("Choose a browser to pick one of its profiles") } else { t("This browser's profiles cannot be chosen here") };
+            if system && browser.is_empty() { t("Choose a browser to pick one of its profiles") } else { t("This browser's profiles cannot be chosen here") };
         ui.add_enabled_ui(false, |ui| {
             egui::ComboBox::from_id_salt(id).selected_text(t("Default profile")).width(width).show_ui(ui, |_| {});
         })
@@ -1347,13 +1351,14 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(t("Try a link:")).color(th.weak));
-                    ui.add(egui::TextEdit::singleline(&mut self.link_try).desired_width(260.0).hint_text("https://gist.github.com/…"));
+                    ui.add(egui::TextEdit::singleline(&mut self.link_try).desired_width(210.0).hint_text("https://gist.github.com/…"));
                     let url = self.link_try.trim();
                     if !url.is_empty() {
                         let url = if url.contains("://") { url.to_string() } else { format!("https://{url}") };
                         let (b, p) = self.link_browser(&url);
                         let to = if browsers::link_host(&url).is_some() { super::opening::browser_name(ui.ctx(), &b, &p) } else { t("not a web link") };
-                        ui.label(RichText::new(format!("→ {to}")).strong());
+                        // Cut short rather than widen the card past the page.
+                        ui.add(egui::Label::new(RichText::new(format!("→ {to}")).strong()).truncate());
                     }
                 });
             });

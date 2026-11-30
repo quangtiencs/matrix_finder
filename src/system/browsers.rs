@@ -212,6 +212,26 @@ pub fn profile_args(program: &str, profile: &str) -> Vec<String> {
     }
 }
 
+/// The program and profile a link opens with, for a chosen `browser` and `profile`. No
+/// browser is the system's default one; in a profile it is started by its own program
+/// (`system`), and a profile it does not have (`has` says, the default may have changed
+/// since it was chosen) is left out, to open as the system opens links.
+pub fn choose(browser: &str, profile: &str, system: Option<&str>, has: impl Fn(&str, &str) -> bool) -> (String, String) {
+    let (browser, profile) = (browser.trim(), profile.trim());
+    if !browser.is_empty() || profile.is_empty() {
+        return (browser.to_string(), profile.to_string());
+    }
+    match system.map(str::trim) {
+        Some(program) if !program.is_empty() && has(program, profile) => (program.to_string(), profile.to_string()),
+        _ => (String::new(), String::new()),
+    }
+}
+
+/// Whether the browser `program` has the profile `id`.
+pub fn has_profile(program: &str, id: &str) -> bool {
+    profiles(program).iter().any(|p| p.id == id)
+}
+
 /// A website as a rule names it: lower case, without a scheme, path, port, `*.` or dots
 /// around it (`https://*.GitHub.com/x` → `github.com`).
 pub fn normalize_domain(s: &str) -> String {
@@ -270,6 +290,19 @@ mod tests {
 
     fn rule(domain: &str, browser: &str) -> LinkRule {
         LinkRule { domain: domain.into(), browser: browser.into(), profile: String::new() }
+    }
+
+    #[test]
+    fn the_system_browser_opens_in_a_profile_it_has() {
+        let has = |program: &str, id: &str| program == "/usr/bin/google-chrome-stable" && id == "Profile 1";
+        let c = |b: &str, p: &str, system: Option<&str>| choose(b, p, system, has);
+        let pair = |b: &str, p: &str| (b.to_string(), p.to_string());
+        assert_eq!(c("", "Profile 1", Some("/usr/bin/google-chrome-stable")), pair("/usr/bin/google-chrome-stable", "Profile 1"));
+        assert_eq!(c("", "", Some("/usr/bin/google-chrome-stable")), pair("", ""), "no profile: as the system opens links");
+        assert_eq!(c("", "Profile 1", Some("firefox")), pair("", ""), "the default changed to a browser without it");
+        assert_eq!(c("", "Profile 1", Some("")), pair("", ""), "the default's program is not known");
+        assert_eq!(c("", "Profile 1", None), pair("", ""));
+        assert_eq!(c(" firefox ", " work ", None), pair("firefox", "work"), "a chosen browser is left as it is");
     }
 
     #[test]

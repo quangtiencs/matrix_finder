@@ -7,6 +7,13 @@ impl App {
     /// system's default one), mail links in the system's mail app.
     pub(super) fn open_web(&mut self, url: &str) {
         let (browser, profile) = self.link_browser(url);
+        let (browser, profile) = if browser.is_empty() && !profile.is_empty() {
+            use crate::system::defaultapps as apps;
+            let system = apps::system_browser(&self.egui_ctx).unwrap_or_else(apps::default_browser);
+            crate::system::browsers::choose(&browser, &profile, system.as_ref().map(|(_, p)| p.as_str()), crate::system::browsers::has_profile)
+        } else {
+            (browser, profile)
+        };
         let extra = crate::system::browsers::profile_args(&browser, &profile);
         if let Err(e) = terminal::open_url(&browser, &extra, url) {
             self.toast(format!("{}: {e}", t("Cannot open the link")), true);
@@ -488,20 +495,25 @@ fn archive_summary(path: &Path, cancel: &crate::preview::media::Cancel) -> Strin
 /// default)".
 pub(super) fn browser_name(ctx: &egui::Context, browser: &str, profile: &str) -> String {
     let b = browser.trim();
-    if b.is_empty() {
-        return match crate::system::defaultapps::system_app(ctx, "html") {
-            Some(Some(app)) => format!("{app} ({})", t("system default")),
-            _ => t("System default"),
-        };
-    }
-    let name = crate::system::defaultapps::program_name(b);
     let profile = profile.trim();
+    let (name, program) = if b.is_empty() {
+        match crate::system::defaultapps::system_browser(ctx) {
+            Some(Some((app, program))) => (format!("{app} ({})", t("system default")), program),
+            _ => return t("System default"),
+        }
+    } else {
+        (crate::system::defaultapps::program_name(b), b.to_string())
+    };
     if profile.is_empty() {
         return name;
     }
     // The name the user gave the profile in the browser.
-    let shown = crate::system::browsers::profiles(b).into_iter().find(|p| p.id == profile).map_or(profile.to_string(), |p| p.name);
-    format!("{name} · {shown}")
+    match crate::system::browsers::profiles(&program).into_iter().find(|p| p.id == profile) {
+        Some(p) => format!("{name} · {}", p.name),
+        // The system's default browser opens without a profile it does not have.
+        None if b.is_empty() => name,
+        None => format!("{name} · {profile}"),
+    }
 }
 
 fn is_web_link(url: &str) -> bool {

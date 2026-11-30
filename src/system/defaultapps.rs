@@ -140,10 +140,24 @@ pub fn program_name(program: &str) -> String {
 /// The system's default app for a type, looked up in the background. `None` while
 /// that first lookup runs; inner `None` when the system has none or will not say.
 pub fn system_app(ctx: &egui::Context, ext: &str) -> Option<Option<String>> {
+    lookup(ctx, ext).map(|app| app.map(|(name, _)| name))
+}
+
+/// The system's default web browser, looked up in the background like `system_app`:
+/// its name and the program that starts it, as `open_url` takes it (empty when unknown).
+pub fn system_browser(ctx: &egui::Context) -> Option<Option<(String, String)>> {
+    lookup(ctx, WEB)
+}
+
+/// The key `lookup` asks the default web browser by (no file type looks like it).
+const WEB: &str = "//web";
+
+fn lookup(ctx: &egui::Context, key: &str) -> Option<Option<(String, String)>> {
     /// How long an answer is shown before it is checked again (it can change in the system's settings).
     const FRESH: Duration = Duration::from_secs(30);
+    type App = Option<(String, String)>;
     struct Lookups {
-        known: HashMap<String, (Instant, Option<String>)>,
+        known: HashMap<String, (Instant, App)>,
         pending: HashSet<String>,
         tx: Sender<String>,
     }
@@ -152,11 +166,11 @@ pub fn system_app(ctx: &egui::Context, ext: &str) -> Option<Option<String>> {
         let (tx, rx) = channel::<String>();
         let ctx = ctx.clone();
         let _ = std::thread::Builder::new().name("default-apps".into()).spawn(move || {
-            while let Ok(ext) = rx.recv() {
-                let app = system_app_name(&ext);
+            while let Ok(key) = rx.recv() {
+                let app = if key == WEB { default_browser() } else { system_app_name(&key).map(|name| (name, String::new())) };
                 if let Some(Ok(mut l)) = LOOKUPS.get().map(Mutex::lock) {
-                    l.pending.remove(&ext);
-                    l.known.insert(ext, (Instant::now(), app));
+                    l.pending.remove(&key);
+                    l.known.insert(key, (Instant::now(), app));
                 }
                 ctx.request_repaint();
             }
@@ -164,9 +178,9 @@ pub fn system_app(ctx: &egui::Context, ext: &str) -> Option<Option<String>> {
         Mutex::new(Lookups { known: HashMap::new(), pending: HashSet::new(), tx })
     });
     let mut l = lookups.lock().ok()?;
-    let answer = l.known.get(ext).cloned();
-    if answer.as_ref().is_none_or(|(at, _)| at.elapsed() > FRESH) && l.pending.insert(ext.to_string()) {
-        let _ = l.tx.send(ext.to_string());
+    let answer = l.known.get(key).cloned();
+    if answer.as_ref().is_none_or(|(at, _)| at.elapsed() > FRESH) && l.pending.insert(key.to_string()) {
+        let _ = l.tx.send(key.to_string());
     }
     answer.map(|(_, app)| app)
 }
@@ -181,25 +195,50 @@ fn system_app_name(ext: &str) -> Option<String> {
     }
 }
 
+/// The system's default web browser (the one that opens https links, which can differ
+/// from the one for `.html` files): its name and program, the program empty when it is
+/// not known. Asks the system right away.
+pub fn default_browser() -> Option<(String, String)> {
+    if cfg!(target_os = "macos") {
+        let app = macos_app_path("https://example.com", false)?;
+        let name = Path::new(&app).file_stem()?.to_string_lossy().into_owned();
+        Some((name, app))
+    } else if cfg!(windows) {
+        windows_browser()
+    } else {
+        linux_browser()
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn macos_app(ext: &str) -> Option<String> {
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    use std::ffi::{c_char, CStr, CString};
     // Launch Services answers for a file, so ask about an empty one of this type.
     let dir = std::env::temp_dir().join(format!("matrix_finder-probe-{}", std::process::id()));
     std::fs::create_dir_all(&dir).ok()?;
     let probe = dir.join(format!("probe.{ext}"));
     std::fs::write(&probe, b"").ok()?;
-    let c_path = CString::new(probe.to_string_lossy().as_bytes()).ok()?;
+    let app = macos_app_path(&probe.to_string_lossy(), true);
+    let _ = std::fs::remove_file(&probe);
+    let _ = std::fs::remove_dir(&dir);
+    Path::new(&app?).file_stem().map(|s| s.to_string_lossy().into_owned())
+}
+
+/// The path of the app macOS opens `target` with: a file's path, or a link.
+#[cfg(target_os = "macos")]
+fn macos_app_path(target: &str, is_file: bool) -> Option<String> {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use std::ffi::{c_char, CStr, CString};
+    let c_target = CString::new(target.as_bytes()).ok()?;
     // SAFETY: plain Foundation/AppKit calls; every returned pointer is checked before use,
     // and the strings stay valid inside the pool.
-    let app = objc2::rc::autoreleasepool(|_| unsafe {
-        let ns_path: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: c_path.as_ptr()];
-        if ns_path.is_null() {
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let ns_target: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: c_target.as_ptr()];
+        if ns_target.is_null() {
             return None;
         }
-        let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: ns_path];
+        let url: *mut AnyObject =
+            if is_file { msg_send![class!(NSURL), fileURLWithPath: ns_target] } else { msg_send![class!(NSURL), URLWithString: ns_target] };
         let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
         if url.is_null() || workspace.is_null() {
             return None;
@@ -214,14 +253,16 @@ fn macos_app(ext: &str) -> Option<String> {
         }
         let bytes: *const c_char = msg_send![app_path, UTF8String];
         (!bytes.is_null()).then(|| CStr::from_ptr(bytes).to_string_lossy().into_owned())
-    });
-    let _ = std::fs::remove_file(&probe);
-    let _ = std::fs::remove_dir(&dir);
-    Path::new(&app?).file_stem().map(|s| s.to_string_lossy().into_owned())
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
 fn macos_app(_ext: &str) -> Option<String> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+fn macos_app_path(_target: &str, _is_file: bool) -> Option<String> {
     None
 }
 
@@ -258,16 +299,45 @@ fn reg_value(output: &str) -> Option<String> {
     })
 }
 
+/// The program in a registry command: `"C:\Apps\foo.exe" "%1"` gives `C:\Apps\foo.exe`.
+fn command_exe(command: &str) -> Option<&str> {
+    let command = command.trim();
+    match command.strip_prefix('"') {
+        Some(rest) => rest.split('"').next(),
+        None => command.split_whitespace().next(),
+    }
+    .filter(|p| !p.is_empty())
+}
+
 /// The program's name in a registry command: `"C:\Apps\foo.exe" "%1"` gives `foo`.
 fn exe_stem(command: &str) -> Option<String> {
-    let command = command.trim();
-    let program = match command.strip_prefix('"') {
-        Some(rest) => rest.split('"').next()?,
-        None => command.split_whitespace().next()?,
-    };
-    let file = program.rsplit(['\\', '/']).next()?;
+    let file = command_exe(command)?.rsplit(['\\', '/']).next()?;
     let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
     (!stem.is_empty()).then(|| stem.to_string())
+}
+
+/// The browser Windows opens https links with, from the user's choice for them.
+fn windows_browser() -> Option<(String, String)> {
+    let choice = "HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice";
+    let prog_id = output_of("reg", &["query", choice, "/v", "ProgId"]).and_then(|o| reg_value(&o))?;
+    let command = output_of("reg", &["query", &format!("HKCR\\{prog_id}\\shell\\open\\command"), "/ve"]).and_then(|o| reg_value(&o));
+    let Some(command) = command else { return Some((prog_id, String::new())) };
+    let program = command_exe(&command).map(|exe| format!("\"{exe}\"")).unwrap_or_default();
+    Some((exe_stem(&command).unwrap_or(prog_id), program))
+}
+
+/// The browser `xdg-open` opens https links with: its `.desktop` file's name and command.
+fn linux_browser() -> Option<(String, String)> {
+    let desktop = output_of("xdg-settings", &["get", "default-web-browser"])
+        .filter(|d| d.trim().ends_with(".desktop"))
+        .or_else(|| output_of("xdg-mime", &["query", "default", "x-scheme-handler/https"]))?;
+    let desktop = desktop.trim();
+    if desktop.is_empty() {
+        return None;
+    }
+    let file = xdg_data_dirs().iter().find_map(|d| std::fs::read_to_string(d.join("applications").join(desktop)).ok());
+    let name = file.as_deref().and_then(desktop_name).unwrap_or_else(|| desktop.trim_end_matches(".desktop").to_string());
+    Some((name, file.as_deref().and_then(desktop_command).unwrap_or_default()))
 }
 
 fn linux_app(ext: &str) -> Option<String> {
@@ -302,14 +372,39 @@ fn mime_of(globs2: &str, ext: &str) -> Option<String> {
     })
 }
 
-/// The `Name=` of a `.desktop` file's main section.
-fn desktop_name(file: &str) -> Option<String> {
+/// A key of a `.desktop` file's main section (`Name`, `Exec`).
+fn desktop_key<'a>(file: &'a str, key: &str) -> Option<&'a str> {
     file.lines()
         .skip_while(|l| l.trim() != "[Desktop Entry]")
         .skip(1)
         .take_while(|l| !l.starts_with('['))
-        .find_map(|l| l.strip_prefix("Name="))
-        .map(|n| n.trim().to_string())
+        .find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix('='))
+        .map(str::trim)
+}
+
+/// The `Name=` of a `.desktop` file's main section.
+fn desktop_name(file: &str) -> Option<String> {
+    desktop_key(file, "Name").map(str::to_string)
+}
+
+/// The command a `.desktop` file starts its app with, as a program setting: without
+/// the `%U`-like places for files and links, nor an `env VAR=…` in front.
+fn desktop_command(file: &str) -> Option<String> {
+    let words = shell_split(desktop_key(file, "Exec")?);
+    let mut words = words.into_iter().peekable();
+    if words.peek().is_some_and(|w| w == "env") {
+        words.next();
+        while words.next_if(|w| !w.starts_with('-') && w.contains('=')).is_some() {}
+    }
+    let words: Vec<String> = words
+        .filter(|w| !(w.len() == 2 && w.starts_with('%')) && !w.starts_with("@@"))
+        .map(|w| match (w.contains(char::is_whitespace) || w.contains(['"', '\'']), w.contains('\'')) {
+            (false, _) => w,
+            (true, false) => format!("'{w}'"),
+            (true, true) => format!("\"{w}\""),
+        })
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 #[cfg(test)]
@@ -371,11 +466,36 @@ mod tests {
         assert_eq!(exe_stem("C:\\Windows\\notepad.exe %1").as_deref(), Some("notepad"));
     }
 
+    #[test]
+    fn browsers_are_started_by_their_desktop_files_command() {
+        let entry = |exec: &str| format!("[Desktop Entry]\nName=Google Chrome\nExec={exec}\n[Desktop Action new-window]\nExec=/usr/bin/other --new-window\n");
+        let cmd = |exec: &str| desktop_command(&entry(exec));
+        assert_eq!(cmd("/usr/bin/google-chrome-stable %U").as_deref(), Some("/usr/bin/google-chrome-stable"));
+        assert_eq!(cmd("env BAMF_DESKTOP_FILE_HINT=/x/chromium.desktop /snap/bin/chromium %U").as_deref(), Some("/snap/bin/chromium"));
+        assert_eq!(cmd("firefox --name=x %u").as_deref(), Some("firefox --name=x"));
+        assert_eq!(
+            cmd("/usr/bin/flatpak run --branch=stable --command=brave com.brave.Browser @@u %U @@").as_deref(),
+            Some("/usr/bin/flatpak run --branch=stable --command=brave com.brave.Browser")
+        );
+        assert_eq!(cmd("\"/opt/My Browser/browser\" %U").as_deref(), Some("'/opt/My Browser/browser'"));
+        assert_eq!(program_parts(&cmd("\"/opt/My Browser/browser\" %U").unwrap()), ["/opt/My Browser/browser"]);
+        assert_eq!(cmd(" %U"), None);
+        assert_eq!(desktop_command("[Desktop Entry]\nName=x\n"), None);
+        // What the profiles are found by: Chrome's own program.
+        assert_eq!(program_name(&cmd("/usr/bin/google-chrome-stable %U").unwrap()), "google-chrome-stable");
+        assert_eq!(
+            command_exe("\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument %1"),
+            Some("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe")
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_reports_its_default_app() {
         let app = macos_app("txt").expect("macOS has an app for text files");
         assert!(!app.is_empty() && !app.ends_with(".app"), "{app}");
         assert_eq!(macos_app("zzqqxx-no-such-type"), None);
+        let (name, app) = default_browser().expect("macOS has a browser");
+        assert!(app.ends_with(".app") && !name.is_empty(), "{name}: {app}");
     }
 }
