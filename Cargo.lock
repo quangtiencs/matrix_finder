@@ -3333,7 +3333,7 @@ dependencies = [
 
 [[package]]
 name = "matrix_finder"
-version = "0.18.3"
+version = "0.19.0"
 dependencies = [
  "alacritty_terminal",
  "apache-avro",

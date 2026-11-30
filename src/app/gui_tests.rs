@@ -1082,6 +1082,83 @@ fn window_drag_and_drop() {
     assert_eq!(w0.panes.len(), 1, "the old tab keeps one window");
 }
 
+/// Reset to defaults and Import settings ask which parts first: a reset starts without
+/// the bookmarks and what else the user made, an import offers what its file holds, and
+/// only a click (never Enter) goes ahead, after a copy of the settings is kept.
+#[test]
+#[ignore]
+fn settings_parts_are_chosen_to_reset_and_import() {
+    use crate::config::Part;
+    use egui::accesskit::Role;
+    let d = demo_env();
+    let mut cfg = settings("Dracula", &d);
+    cfg.show_hidden = true;
+    cfg.default_apps.insert("pdf".into(), "/bin/cat".into());
+    let bookmarks = cfg.bookmarks.clone();
+    assert!(!bookmarks.is_empty() && bookmarks != Settings::default().bookmarks);
+    let mut h = app_harness(&cfg, "gnome");
+    let copies = |what: &str| {
+        // The harness clears ~/Library on macOS: no folder yet, no copy.
+        let file = crate::config::config_file();
+        std::fs::read_dir(file.parent().unwrap()).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().contains(what)).count()
+    };
+    let before = copies("before-reset");
+    h.state_mut().open_settings(SettingsPage::Appearance);
+    settle(&mut h, 3);
+    h.get_by_label(&format!("↺  {}", t("Reset to defaults…"))).click_accesskit();
+    settle(&mut h, 3);
+    let chosen = |h: &Harness<'static, App>| h.state().parts_dialog.as_ref().map(|d| d.chosen.clone());
+    let first = chosen(&h).expect("the reset asks first");
+    assert!(first.contains(&Part::Appearance) && first.contains(&Part::Files), "{first:?}");
+    for kept in [Part::Bookmarks, Part::Connections, Part::DefaultApps, Part::Backups, Part::TerminalProfiles, Part::Themes] {
+        assert!(!first.contains(&kept), "{kept:?} starts unticked");
+    }
+    shot_aside(&mut h, "settings-reset-parts");
+    // Enter does not reset.
+    key_press(&mut h, Key::Enter, None, Modifiers::NONE);
+    settle(&mut h, 2);
+    assert!(h.state().parts_dialog.is_some() && h.state().cfg.show_hidden);
+    h.get_by_role_and_label(Role::Button, &t("Reset")).click_accesskit();
+    settle(&mut h, 3);
+    let s = &h.state().cfg;
+    assert!(h.state().parts_dialog.is_none());
+    assert_eq!((s.theme.as_str(), s.show_hidden), ("Breeze Light", false), "the preferences are reset");
+    assert_eq!(s.bookmarks, bookmarks, "the bookmarks are kept");
+    assert_eq!(s.default_apps.len(), 1, "the default apps are kept");
+    assert_eq!(copies("before-reset"), before + 1, "a copy was kept first");
+    // Only the bookmarks this time.
+    h.get_by_label(&format!("↺  {}", t("Reset to defaults…"))).click_accesskit();
+    settle(&mut h, 3);
+    h.get_by_label(&t("Deselect all")).click_accesskit();
+    settle(&mut h, 2);
+    assert!(
+        !h.query_all_by(|n| n.role() == Role::Button && n.label().as_deref() == Some(t("Reset").as_str()) && !n.is_disabled()).any(|_| true),
+        "nothing ticked: nothing to reset"
+    );
+    h.get_by_role_and_label(Role::CheckBox, &t("Bookmarks")).click_accesskit();
+    settle(&mut h, 2);
+    assert_eq!(chosen(&h).unwrap(), [Part::Bookmarks]);
+    h.get_by_role_and_label(Role::Button, &t("Reset")).click_accesskit();
+    settle(&mut h, 3);
+    assert_eq!(h.state().cfg.bookmarks, Settings::default().bookmarks);
+    assert_eq!(h.state().cfg.default_apps.len(), 1);
+    // An export of the appearance alone: the import offers that part and takes nothing else.
+    let file = demo_root().join("appearance.json");
+    let other = Settings { theme: "Nord".into(), bookmarks: vec![Bookmark::new("Other", "/other")], ..Settings::default() };
+    other.export_parts(&file, &[Part::Appearance]).unwrap();
+    h.state_mut().ask_import_settings(file);
+    settle(&mut h, 3);
+    assert_eq!(h.state().parts_dialog.as_ref().map(|d| d.offered.clone()).unwrap(), [Part::Appearance]);
+    shot_aside(&mut h, "settings-import-parts");
+    h.get_by_role_and_label(Role::Button, &t("Import")).click_accesskit();
+    settle(&mut h, 3);
+    let s = &h.state().cfg;
+    assert_eq!(s.theme, "Nord");
+    assert_eq!(s.bookmarks, Settings::default().bookmarks, "the bookmarks are not in the file: kept");
+    assert_eq!(copies("before-import"), 1);
+    assert_eq!(Settings::load().theme, "Nord", "saved");
+}
+
 /// File types opening with a chosen app, and going back to the system's default. A
 /// small script stands in for the apps; no test here starts a real one.
 #[cfg(unix)]

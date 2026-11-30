@@ -614,6 +614,81 @@ pub struct Settings {
     pub unknown: serde_json::Map<String, serde_json::Value>,
 }
 
+/// A part of the settings, chosen on its own to reset, export or import. Each setting
+/// belongs to one part, except the open tabs and the update check's memory
+/// (`UNPARTED`), which these never touch.
+macro_rules! parts {
+    ($($part:ident: $($field:ident)+;)+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum Part {
+            $($part,)+
+        }
+
+        impl Part {
+            pub const ALL: [Part; [$(Part::$part),+].len()] = [$(Part::$part),+];
+
+            /// The settings this part is made of, by their names in the settings file.
+            pub fn keys(self) -> &'static [&'static str] {
+                match self {
+                    $(Part::$part => &[$(stringify!($field)),+],)+
+                }
+            }
+        }
+
+        impl Settings {
+            /// Take part `part` from `from`.
+            fn copy_part(&mut self, from: &Settings, part: Part) {
+                match part {
+                    $(Part::$part => { $(self.$field = from.$field.clone();)+ })+
+                }
+            }
+        }
+    };
+}
+
+parts! {
+    Appearance: language theme ui_scale ui_font ui_font_size text_gamma icon_pack reading_font integrated_titlebar round_corners window_width window_height;
+    Files: show_hidden git_branches git_label git_style git_status confirm_delete use_trash split_horizontal quick_view quick_view_frac sidebar_width
+        dirs_first default_view thumbnails auto_refresh auto_refresh_secs show_sidebar show_key_hints max_parallel confirm_dnd show_disk_usage sidebar_drives
+        check_updates start_in_home instance_mode;
+    Shortcuts: shortcuts;
+    Terminal: terminal custom_terminal term_font term_font_size term_scrollback term_copy_on_select term_scroll_trackpad term_scroll_wheel
+        term_close_on_exit term_confirm_close term_confirm_links term_agents term_agent term_restore;
+    Bookmarks: bookmarks bookmark_defaults bookmark_bar bookmark_action bookmark_system_icons;
+    QuickFilters: quick_filters quick_filter_defaults;
+    DefaultApps: default_apps;
+    Browser: browser browser_profile link_rules;
+    TerminalProfiles: terminal_profiles default_terminal;
+    Themes: custom_themes custom_terminal_themes;
+    Connections: connections;
+    Backups: backups;
+}
+
+impl Part {
+    /// What "Reset to defaults" offers to reset at first: the preferences, not what the
+    /// user made (bookmarks, connections, profiles, themes…).
+    pub fn reset_by_default(self) -> bool {
+        matches!(self, Part::Appearance | Part::Files | Part::Shortcuts | Part::Terminal)
+    }
+}
+
+/// Settings outside every part: the open tabs and what the update check remembers.
+#[cfg(test)]
+pub const UNPARTED: [&str; 5] = ["left_paths", "right_paths", "session", "update_checked", "update_skip"];
+
+impl Settings {
+    /// Keep from `old` what no part holds (the open tabs, the update check's memory, and
+    /// settings of a newer version).
+    fn keep_unparted(&mut self, old: Settings) {
+        self.left_paths = old.left_paths;
+        self.right_paths = old.right_paths;
+        self.session = old.session;
+        self.update_checked = old.update_checked;
+        self.update_skip = old.update_skip;
+        self.unknown = old.unknown;
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct SavedTab {
@@ -993,10 +1068,10 @@ impl Store {
         Ok(merged)
     }
 
-    /// Keep the settings `s` as `settings.json.before-import-<date>` (readable by the
-    /// user alone) before an import replaces them; returns where.
-    pub fn backup_before_import(&self, s: &Settings) -> Res<PathBuf> {
-        let p = stamped_file(&self.path, "before-import");
+    /// Keep the settings `s` as `settings.json.<what>-<date>` (readable by the user
+    /// alone) before a reset or an import changes them; returns where.
+    pub fn keep_copy(&self, s: &Settings, what: &str) -> Res<PathBuf> {
+        let p = stamped_file(&self.path, what);
         s.export_to(&p, true)?;
         Ok(p)
     }
@@ -1238,37 +1313,37 @@ impl Settings {
         }
     }
 
-    /// Back to the default preferences. Your data is kept: bookmarks, saved
-    /// connections, backup profiles, terminal profiles and the open tabs.
-    pub fn reset_preferences(&mut self) {
-        let keep = std::mem::take(self);
-        *self = Settings {
-            bookmarks: keep.bookmarks,
-            bookmark_defaults: keep.bookmark_defaults,
-            quick_filters: keep.quick_filters,
-            quick_filter_defaults: keep.quick_filter_defaults,
-            default_apps: keep.default_apps,
-            connections: keep.connections,
-            backups: keep.backups,
-            terminal_profiles: keep.terminal_profiles,
-            default_terminal: keep.default_terminal,
-            custom_themes: keep.custom_themes,
-            custom_terminal_themes: keep.custom_terminal_themes,
-            browser: keep.browser,
-            browser_profile: keep.browser_profile,
-            link_rules: keep.link_rules,
-            left_paths: keep.left_paths,
-            right_paths: keep.right_paths,
-            session: keep.session,
-            update_checked: keep.update_checked,
-            update_skip: keep.update_skip,
-            unknown: keep.unknown,
-            ..Settings::default()
-        };
+    /// Back to the defaults for the `parts` chosen; the others, and the open tabs, are
+    /// kept as they are.
+    pub fn reset_parts(&mut self, parts: &[Part]) {
+        let old = std::mem::take(self);
+        for part in Part::ALL.into_iter().filter(|p| !parts.contains(p)) {
+            self.copy_part(&old, part);
+        }
+        self.keep_unparted(old);
         self.normalize();
     }
 
-    /// Write settings to `path` (never with passwords: they are not serialized).
+    /// Take the `parts` chosen from `from` (imported settings); the others, and the open
+    /// tabs, stay as they are.
+    pub fn import_parts(&mut self, from: &Settings, parts: &[Part]) {
+        for &part in parts {
+            self.copy_part(from, part);
+        }
+        self.normalize();
+    }
+
+    /// Write the `parts` chosen to `path` (never passwords: they are not serialized).
+    /// The open tabs are not written.
+    pub fn export_parts(&self, path: &Path, parts: &[Part]) -> Res<()> {
+        let serde_json::Value::Object(all) = serde_json::to_value(self).map_err(es)? else { return Err("not an object".into()) };
+        let keys: Vec<&str> = parts.iter().flat_map(|p| p.keys().iter().copied()).collect();
+        let chosen: serde_json::Map<String, serde_json::Value> = all.into_iter().filter(|(k, _)| keys.contains(&k.as_str())).collect();
+        let json = serde_json::to_string_pretty(&chosen).map_err(es)?;
+        crate::util::write_atomic(path, json.as_bytes(), false).map_err(es)
+    }
+
+    /// Write every setting to `path` (never with passwords: they are not serialized).
     /// `private`: readable by the user alone.
     pub fn export_to(&self, path: &Path, private: bool) -> Res<()> {
         let json = serde_json::to_string_pretty(self).map_err(es)?;
@@ -1277,6 +1352,20 @@ impl Settings {
         } else {
             crate::util::write_atomic(path, json.as_bytes(), false).map_err(es)
         }
+    }
+
+    /// Settings read from an exported file, and the parts it holds (an older export holds
+    /// them all; one made with some parts chosen, those).
+    pub fn import_with_parts(path: &Path) -> Res<(Self, Vec<Part>)> {
+        let text = std::fs::read_to_string(path).map_err(es)?;
+        let serde_json::Value::Object(map) = serde_json::from_str::<serde_json::Value>(&text).map_err(es)? else {
+            return Err("This is not a settings file".into());
+        };
+        let parts: Vec<Part> = Part::ALL.into_iter().filter(|p| p.keys().iter().any(|k| map.contains_key(*k))).collect();
+        if parts.is_empty() {
+            return Err("This is not a settings file".into());
+        }
+        Ok((Self::import_from(path)?, parts))
     }
 
     pub fn import_from(path: &Path) -> Res<Self> {
@@ -1509,6 +1598,62 @@ mod tests {
         assert_eq!(m, json!({"a": 2, "new": 2}));
     }
 
+    /// The parts "Reset to defaults" ticks at first.
+    fn reset_default() -> Vec<Part> {
+        Part::ALL.into_iter().filter(|p| p.reset_by_default()).collect()
+    }
+
+    /// Every setting is in exactly one part, or kept out of them all (the open tabs).
+    #[test]
+    fn every_setting_is_in_one_part() {
+        let serde_json::Value::Object(all) = serde_json::to_value(Settings::default()).unwrap() else { panic!() };
+        let mut listed: Vec<&str> = Part::ALL.iter().flat_map(|p| p.keys().iter().copied()).chain(UNPARTED).collect();
+        listed.sort();
+        let n = listed.len();
+        listed.dedup();
+        assert_eq!(listed.len(), n, "a setting in two parts");
+        let mut keys: Vec<&str> = all.keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(keys, listed);
+        assert!(!Part::Bookmarks.reset_by_default(), "bookmarks are kept unless chosen");
+    }
+
+    /// Reset, export and import touch the parts chosen and nothing else.
+    #[test]
+    fn parts_are_reset_exported_and_imported_alone() {
+        let d = test_dir("parts");
+        let mut s = Settings::default();
+        s.theme = "Dracula".into();
+        s.show_hidden = true;
+        s.bookmarks = vec![Bookmark::new("Work", "/work")];
+        s.connections.push(conn("srv"));
+        s.left_paths = vec!["/open/tab".into()];
+        s.unknown.insert("from_a_newer_version".into(), serde_json::json!(1));
+        // Bookmarks chosen: back to the standard folders, the rest kept.
+        let mut r = s.clone();
+        r.reset_parts(&[Part::Bookmarks]);
+        assert_eq!(r.bookmarks, Settings::default().bookmarks);
+        assert_eq!((r.theme.as_str(), r.show_hidden, names(&r)), ("Dracula", true, vec!["srv"]));
+        assert_eq!((r.left_paths.len(), r.unknown.len()), (1, 1), "the open tabs and a newer version's settings");
+        // Export holds the parts chosen, without the open tabs or passwords.
+        let f = d.join("some.json");
+        s.export_parts(&f, &[Part::Appearance, Part::Connections]).unwrap();
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.contains("Dracula") && text.contains("srv.example.com"));
+        assert!(!text.contains("bookmarks") && !text.contains("/open/tab") && !text.contains("show_hidden") && !text.contains("\"pw\""), "{text}");
+        let (back, parts) = Settings::import_with_parts(&f).unwrap();
+        assert_eq!(parts, [Part::Appearance, Part::Connections]);
+        // Import takes the parts chosen; what the file does not hold stays.
+        let mut mine = Settings { theme: "Nord".into(), bookmarks: vec![Bookmark::new("Mine", "/mine")], ..Settings::default() };
+        mine.import_parts(&back, &[Part::Appearance]);
+        assert_eq!((mine.theme.as_str(), mine.bookmarks[0].name.as_str(), mine.connections.len()), ("Dracula", "Mine", 0));
+        // An older export, of everything, offers every part; other JSON is refused.
+        s.export_to(&d.join("all.json"), false).unwrap();
+        assert_eq!(Settings::import_with_parts(&d.join("all.json")).unwrap().1, Part::ALL);
+        std::fs::write(d.join("other.json"), "{\"name\": \"package\"}").unwrap();
+        assert!(Settings::import_with_parts(&d.join("other.json")).is_err());
+    }
+
     #[test]
     fn reset_keeps_user_data() {
         let mut s = Settings::default();
@@ -1527,7 +1672,7 @@ mod tests {
         s.browser = "firefox".into();
         s.browser_profile = "work".into();
         s.link_rules.push(LinkRule { domain: "github.com".into(), browser: "google-chrome".into(), profile: "Profile 1".into() });
-        s.reset_preferences();
+        s.reset_parts(&reset_default());
         let d = Settings::default();
         assert_eq!(s.theme, d.theme);
         assert_eq!(s.theme, "Breeze Light");
@@ -1598,7 +1743,7 @@ mod tests {
         // Your filters are kept by "Reset to defaults".
         let mut s = Settings::default();
         s.quick_filters = vec![QuickFilter::new("Raw", "cr2 nef")];
-        s.reset_preferences();
+        s.reset_parts(&reset_default());
         assert_eq!(s.quick_filters.len(), 1);
     }
 

@@ -25,7 +25,7 @@ impl App {
         }
         let Some(w) = self.windows.pop() else { return false };
         match w {
-            "reset" => self.confirm_reset = false,
+            "reset" => self.parts_dialog = None,
             "viewer" => self.viewer = None,
             "help" => self.show_help = false,
             "about" => self.show_about = false,

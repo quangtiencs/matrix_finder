@@ -118,7 +118,7 @@ impl App {
     /// `window_id`).
     fn open_windows(&self) -> Vec<&'static str> {
         [
-            ("reset", self.confirm_reset),
+            ("reset", self.parts_dialog.is_some()),
             ("viewer", self.viewer.is_some()),
             ("help", self.show_help),
             ("about", self.show_about),
@@ -465,7 +465,13 @@ impl App {
                                             ui.add_space(CHOICE_TEXT_X - 8.0);
                                             ui.vertical(|ui| {
                                                 ui.set_width(ui.available_width() - 8.0);
-                                                let o = crate::ui::pathfield::Opts { base: base.as_deref(), show_hidden: self.cfg.show_hidden, drives: &self.drives, width: ui.available_width(), hint: Some(t("Type a path, or pick one from the folder tree")) };
+                                                let o = crate::ui::pathfield::Opts {
+                                                    base: base.as_deref(),
+                                                    show_hidden: self.cfg.show_hidden,
+                                                    drives: &self.drives,
+                                                    width: ui.available_width(),
+                                                    hint: Some(t("Type a path, or pick one from the folder tree")),
+                                                };
                                                 let r = self.dialog_path.show(ui, dst, dst_id, o, th);
                                                 // The tree in the choice, under its address: what a small window has room for.
                                                 let max_h = (ui.ctx().content_rect().height() - 470.0).clamp(96.0, 220.0);
@@ -490,7 +496,13 @@ impl App {
                             }
                         });
                     } else {
-                        let o = crate::ui::pathfield::Opts { base: base.as_deref(), show_hidden: self.cfg.show_hidden, drives: &self.drives, width: f32::INFINITY, hint: Some(t("Type a path, or pick one from the folder tree")) };
+                        let o = crate::ui::pathfield::Opts {
+                            base: base.as_deref(),
+                            show_hidden: self.cfg.show_hidden,
+                            drives: &self.drives,
+                            width: f32::INFINITY,
+                            hint: Some(t("Type a path, or pick one from the folder tree")),
+                        };
                         let r = self.dialog_path.show(ui, dst, dst_id, o, th);
                         focus_edit(&r);
                         // One window: the folder tree right under the address, following it.
@@ -573,7 +585,8 @@ impl App {
                         let ext = format!(".{}", format.extension());
                         let ext_w = ui.fonts_mut(|f| f.layout_no_wrap(ext.clone(), egui::FontId::proportional(14.0), th.weak).size().x);
                         let w = ui.available_width() - ext_w - ui.spacing().item_spacing.x - 8.0;
-                        let r = ui.add(egui::TextEdit::singleline(name).id(egui::Id::unique("pack-name")).margin(egui::Margin::symmetric(4, 2)).desired_width(w));
+                        let r =
+                            ui.add(egui::TextEdit::singleline(name).id(egui::Id::unique("pack-name")).margin(egui::Margin::symmetric(4, 2)).desired_width(w));
                         focus_edit(&r);
                         // A format typed at the end of the name is chosen.
                         if r.changed() {
@@ -587,7 +600,13 @@ impl App {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         row_label(ui, t("Save to"));
-                        let o = crate::ui::pathfield::Opts { base: Some(src_dir.as_path()), show_hidden: self.cfg.show_hidden, drives: &self.drives, width: f32::INFINITY, hint: None };
+                        let o = crate::ui::pathfield::Opts {
+                            base: Some(src_dir.as_path()),
+                            show_hidden: self.cfg.show_hidden,
+                            drives: &self.drives,
+                            width: f32::INFINITY,
+                            hint: None,
+                        };
                         self.dialog_path.show(ui, dest_dir, dst_id, o, th);
                     });
                     if format.compresses() {
@@ -610,7 +629,11 @@ impl App {
                         ui.horizontal(|ui| {
                             let (ir, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
                             icons::mi_archive(ui.painter(), ir, th.weak);
-                            let file = dest.as_ref().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| t("Choose where to save it"));
+                            let file = dest
+                                .as_ref()
+                                .and_then(|d| d.file_name())
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| t("Choose where to save it"));
                             ui.add(egui::Label::new(RichText::new(file).color(th.strong()).strong()).truncate());
                         });
                         if let Some(dir) = dest.as_ref().and_then(|d| d.parent()) {
@@ -636,7 +659,13 @@ impl App {
                         ui.label(format!("{} {}", selection.len(), t("selected item(s)")));
                     }
                     ui.label(t("Extract to:"));
-                    let o = crate::ui::pathfield::Opts { base: archive.parent(), show_hidden: self.cfg.show_hidden, drives: &self.drives, width: f32::INFINITY, hint: None };
+                    let o = crate::ui::pathfield::Opts {
+                        base: archive.parent(),
+                        show_hidden: self.cfg.show_hidden,
+                        drives: &self.drives,
+                        width: f32::INFINITY,
+                        hint: None,
+                    };
                     let r = self.dialog_path.show(ui, dest, dst_id, o, th);
                     focus_edit(&r);
                     ui.horizontal(|ui| {
@@ -649,7 +678,8 @@ impl App {
                 Dialog::ArchivePassword { file, password, wrong, checking, .. } => {
                     ui.heading(format!("🔒 {}", t("Password required")));
                     ui.label(file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                    let edit = egui::TextEdit::singleline(password).password(true).desired_width(f32::INFINITY).hint_text(RichText::new(t("Password")).color(th.weak));
+                    let edit =
+                        egui::TextEdit::singleline(password).password(true).desired_width(f32::INFINITY).hint_text(RichText::new(t("Password")).color(th.weak));
                     let r = ui.add_enabled(checking.is_none(), edit);
                     focus_edit(&r);
                     if checking.is_some() {
@@ -666,7 +696,13 @@ impl App {
                     ui.heading(t("Open with…"));
                     ui.label(path.to_string_lossy());
                     let file_type = path.file_name().and_then(|n| crate::system::defaultapps::type_of(&n.to_string_lossy()));
-                    let hint = if cfg!(target_os = "macos") { "TextEdit.app / code / open -a Preview" } else if cfg!(windows) { "notepad.exe / code" } else { "gedit / code / gimp" };
+                    let hint = if cfg!(target_os = "macos") {
+                        "TextEdit.app / code / open -a Preview"
+                    } else if cfg!(windows) {
+                        "notepad.exe / code"
+                    } else {
+                        "gedit / code / gimp"
+                    };
                     let r = ui.add(egui::TextEdit::singleline(program).hint_text(hint).desired_width(f32::INFINITY));
                     focus_edit(&r);
                     ui.horizontal_wrapped(|ui| {
@@ -723,13 +759,21 @@ impl App {
                         });
                         ui.end_row();
                         ui.label(t("User"));
-                        ui.add(egui::TextEdit::singleline(&mut profile.user).desired_width(220.0).hint_text(if profile.protocol == Protocol::Ftp { "anonymous" } else { "" }));
+                        ui.add(egui::TextEdit::singleline(&mut profile.user).desired_width(220.0).hint_text(if profile.protocol == Protocol::Ftp {
+                            "anonymous"
+                        } else {
+                            ""
+                        }));
                         ui.end_row();
                         ui.label(t("Password"));
                         ui.add(egui::TextEdit::singleline(&mut profile.password).password(true).desired_width(220.0).hint_text(t("In memory only")));
                         ui.end_row();
                         ui.label("");
-                        ui.label(RichText::new(format!("🔒 {}", t("Kept in memory (RAM) only and never written to disk. Forgotten when Matrix Finder quits."))).small().color(th.weak));
+                        ui.label(
+                            RichText::new(format!("🔒 {}", t("Kept in memory (RAM) only and never written to disk. Forgotten when Matrix Finder quits.")))
+                                .small()
+                                .color(th.weak),
+                        );
                         ui.end_row();
                         if profile.protocol == Protocol::Sftp {
                             ui.label(t("Private key"));
@@ -769,7 +813,9 @@ impl App {
                     ui.heading(t("Unknown server"));
                     ui.label(format!("{}:{}", profile.host, profile.port));
                     ui.add_space(4.0);
-                    ui.label(t("This server's identity has not been seen before. Connect only if this fingerprint matches the one its administrator gave you:"));
+                    ui.label(t(
+                        "This server's identity has not been seen before. Connect only if this fingerprint matches the one its administrator gave you:",
+                    ));
                     ui.add(egui::Label::new(RichText::new(fingerprint.as_str()).monospace()).selectable(true));
                 }
                 Dialog::CloseTerminals { target, programs } => {
@@ -815,13 +861,6 @@ impl App {
                     ui.add_space(6.0);
                     ui.checkbox(stop_asking, t("Don't ask again in this terminal"));
                 }
-                Dialog::ImportSettings { path, .. } => {
-                    ui.heading(t("Replace all settings?"));
-                    ui.add(egui::Label::new(RichText::new(path.display().to_string()).color(th.weak)).truncate());
-                    ui.add_space(4.0);
-                    ui.label(t("Every setting is replaced by the imported ones, saved connections, bookmarks and backup profiles included. Exported files hold no passwords."));
-                    ui.label(RichText::new(t("A copy of the current settings is kept next to the settings file first.")).color(th.weak));
-                }
                 Dialog::Message { title, text } => {
                     ui.heading(title.as_str());
                     egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
@@ -860,11 +899,10 @@ impl App {
                     Dialog::ArchivePassword { .. } => t("Unlock"),
                     Dialog::CloseTerminals { .. } => t("Close"),
                     Dialog::OpenTerminals { dirs } => t("Open {n} terminals").replace("{n}", &dirs.len().to_string()),
-                    Dialog::ImportSettings { .. } => t("Replace settings"),
                     Dialog::OpenLink { .. } => t("Open link"),
                     _ => t("OK"),
                 };
-                let danger = matches!(dialog, Dialog::Delete { trash: false, .. } | Dialog::CloseTerminals { .. } | Dialog::ImportSettings { .. });
+                let danger = matches!(dialog, Dialog::Delete { trash: false, .. } | Dialog::CloseTerminals { .. });
                 let (fill, fg) = if danger { (th.danger, egui::Color32::WHITE) } else { (th.accent, th.on_accent()) };
                 // Copy / Move needs a destination first (none is filled in for the user).
                 let ready = !matches!(&dialog, Dialog::Transfer { dst, .. } if dst.trim().is_empty());
@@ -872,10 +910,7 @@ impl App {
                 // Trusting a server, deleting for good, replacing the settings and stopping
                 // running programs take a deliberate click (or Enter on that button, tabbed
                 // to), never a stray Enter.
-                let deliberate = matches!(
-                    dialog,
-                    Dialog::TrustHostKey { .. } | Dialog::Delete { trash: false, .. } | Dialog::ImportSettings { .. } | Dialog::CloseTerminals { .. }
-                );
+                let deliberate = matches!(dialog, Dialog::TrustHostKey { .. } | Dialog::Delete { trash: false, .. } | Dialog::CloseTerminals { .. });
                 let enter_confirms = enter && enter_free && !deliberate && ready;
                 if ok.clicked() || enter_confirms {
                     confirmed = true;
@@ -895,7 +930,6 @@ impl App {
                 | Dialog::OpenLink { .. }
                 | Dialog::TrustHostKey { .. }
                 | Dialog::Delete { .. }
-                | Dialog::ImportSettings { .. }
         );
         if esc || (simple && modal.backdrop_response.clicked()) {
             close = true;
@@ -1146,17 +1180,25 @@ impl App {
             }
             Dialog::TrustHostKey { profile, fingerprint } => self.spawn_connect(profile, false, Some(fingerprint)),
             Dialog::Message { .. } => {}
-            Dialog::ImportSettings { settings, .. } => self.import_confirmed(*settings),
         }
         None
     }
 
-    /// "Reset to defaults" confirmation (from the Settings window).
-    pub(super) fn reset_dialog(&mut self, ctx: &egui::Context) {
+    /// Reset to defaults, Export or Import settings: the parts to reset, write or take,
+    /// ticked one by one. Reset starts with the preferences ticked, not what the user made
+    /// (bookmarks, connections…); Export and Import with every part.
+    pub(super) fn parts_dialog_ui(&mut self, ctx: &egui::Context) {
+        use crate::config::Part;
+        let Some(mut d) = self.parts_dialog.take() else { return };
         let th = self.theme;
         let mut keep_open = true;
-        let mut reset = false;
-        let title = t("Reset to defaults");
+        let mut go = false;
+        let (title, intro, action) = match &d.kind {
+            PartsKind::Reset => (t("Reset to defaults"), t("Choose what goes back to its defaults. The rest is kept as it is."), t("Reset")),
+            PartsKind::Export => (t("Export settings"), t("Choose what the file holds. Passwords are never exported."), t("Export…")),
+            PartsKind::Import { .. } => (t("Import settings"), t("Choose what the file replaces. The rest is kept as it is."), t("Import")),
+        };
+        let danger = !matches!(d.kind, PartsKind::Export);
         let chrome = self.chrome.clone();
         chrome
             .dialog_window(ctx, &title, egui::Id::unique("settings-reset"))
@@ -1164,22 +1206,53 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                ui.set_max_width(420.0);
+                ui.set_width(440.0);
                 if chrome.dialog_title(ui, th, &title) {
                     keep_open = false;
                 }
-                ui.label(t("All settings go back to their defaults: Breeze Light theme, English, UI scale, panels, terminal and safety options."));
-                ui.label(
-                    RichText::new(t("Kept: bookmarks, saved connections, backup profiles, terminal profiles, your themes, default apps, the browser and its website rules, and open tabs."))
-                        .color(th.weak),
-                );
+                if let PartsKind::Import { path, .. } = &d.kind {
+                    ui.add(egui::Label::new(RichText::new(path.display().to_string()).color(th.weak)).truncate());
+                }
+                ui.label(intro);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.small_button(t("Select all")).clicked() {
+                        d.chosen = d.offered.clone();
+                    }
+                    if ui.small_button(t("Deselect all")).clicked() {
+                        d.chosen.clear();
+                    }
+                });
+                ui.add_space(2.0);
+                egui::Grid::new("settings-parts").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+                    for (k, part) in d.offered.clone().into_iter().enumerate() {
+                        let mut on = d.chosen.contains(&part);
+                        if ui.checkbox(&mut on, part_label(part)).changed() {
+                            if on {
+                                d.chosen.push(part);
+                            } else {
+                                d.chosen.retain(|p| *p != part);
+                            }
+                        }
+                        if k % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                let note = match d.kind {
+                    PartsKind::Export => t("Open tabs are not exported."),
+                    _ => t("Open tabs are kept. A copy of the current settings is kept next to the settings file first."),
+                };
+                ui.label(RichText::new(note).size(12.0).color(th.weak));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let b =
-                            egui::Button::new(RichText::new(t("Reset")).strong().color(egui::Color32::WHITE)).fill(th.danger).min_size(egui::vec2(96.0, 30.0));
-                        if ui.add(b).clicked() {
-                            reset = true;
+                        let (fill, fg) = if danger { (th.danger, egui::Color32::WHITE) } else { (th.accent, th.on_accent()) };
+                        let b = egui::Button::new(RichText::new(&action).strong().color(fg)).fill(fill).min_size(egui::vec2(96.0, 30.0));
+                        // Nothing ticked: nothing to do. Only a click goes ahead, never a stray Enter.
+                        if ui.add_enabled(!d.chosen.is_empty(), b).clicked() {
+                            go = true;
                         }
                         if ui.add(egui::Button::new(t("Cancel")).min_size(egui::vec2(96.0, 30.0))).clicked() {
                             keep_open = false;
@@ -1187,15 +1260,19 @@ impl App {
                     });
                 });
             });
-        if reset {
-            self.cfg.reset_preferences();
-            self.set_theme(ctx, &self.cfg.theme.clone());
-            self.apply_cfg(ctx);
-            self.save_cfg();
-            self.toast(t("Settings reset to defaults"), false);
-            keep_open = false;
+        if go {
+            // In the order they are listed, whatever order they were ticked in.
+            let parts: Vec<Part> = Part::ALL.into_iter().filter(|p| d.chosen.contains(p)).collect();
+            match d.kind {
+                PartsKind::Reset => self.reset_confirmed(ctx, &parts),
+                PartsKind::Export => self.export_parts(&parts),
+                PartsKind::Import { settings, .. } => self.import_confirmed(*settings, &parts),
+            }
+            return;
         }
-        self.confirm_reset = keep_open;
+        if keep_open {
+            self.parts_dialog = Some(d);
+        }
     }
 
     pub(super) fn help_window(&mut self, ctx: &egui::Context) {
@@ -1534,4 +1611,23 @@ mod name_tests {
             assert!(name_problem(ok).is_none(), "{ok}");
         }
     }
+}
+
+/// A part of the settings, named as its page in Settings.
+pub(super) fn part_label(part: crate::config::Part) -> String {
+    use crate::config::Part;
+    t(match part {
+        Part::Appearance => "Appearance, fonts and language",
+        Part::Files => "Files & layout",
+        Part::Shortcuts => "Keyboard shortcuts",
+        Part::Terminal => "Terminal options",
+        Part::Bookmarks => "Bookmarks",
+        Part::QuickFilters => "Quick filters",
+        Part::DefaultApps => "Default apps",
+        Part::Browser => "Web browser and website rules",
+        Part::TerminalProfiles => "Terminal profiles",
+        Part::Themes => "Your themes",
+        Part::Connections => "Saved connections",
+        Part::Backups => "Backup profiles",
+    })
 }
