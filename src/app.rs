@@ -41,6 +41,25 @@ macro_rules! all_panes {
     };
 }
 
+/// What the parts of the settings are chosen for.
+pub(super) enum PartsKind {
+    Reset,
+    Export,
+    /// Settings read from `path`, to take some parts of.
+    Import {
+        path: PathBuf,
+        settings: Box<Settings>,
+    },
+}
+
+/// Reset to defaults, Export or Import settings: the parts offered (an import offers
+/// those its file holds) and those ticked.
+pub(super) struct PartsDialog {
+    pub(super) kind: PartsKind,
+    pub(super) offered: Vec<crate::config::Part>,
+    pub(super) chosen: Vec<crate::config::Part>,
+}
+
 enum Dialog {
     Transfer {
         src: Location,
@@ -109,11 +128,6 @@ enum Dialog {
     Message {
         title: String,
         text: String,
-    },
-    /// Replace every setting with those read from `path`.
-    ImportSettings {
-        path: PathBuf,
-        settings: Box<Settings>,
     },
     /// Closing terminals that are running programs (named in `programs`).
     CloseTerminals {
@@ -246,7 +260,8 @@ pub struct App {
     /// The previously focused pane (target of "other panel" commands).
     prev_active: usize,
     known_shells: Option<Vec<String>>,
-    confirm_reset: bool,
+    /// Reset to defaults, Export or Import settings, while their parts are chosen.
+    parts_dialog: Option<PartsDialog>,
     last_active: usize,
     active: usize,
     remotes: HashMap<u64, (String, SharedRemote)>,
@@ -482,7 +497,7 @@ impl App {
             layout: Layout::Leaf(0),
             prev_active: 0,
             known_shells: None,
-            confirm_reset: false,
+            parts_dialog: None,
             last_active: 0,
             remotes: HashMap::new(),
             next_remote: 1,
@@ -1630,8 +1645,8 @@ impl eframe::App for App {
                 None => {}
             }
         }
-        if self.confirm_reset {
-            self.reset_dialog(ctx);
+        if self.parts_dialog.is_some() {
+            self.parts_dialog_ui(ctx);
         }
         if matches!(self.quit, Quit::Asking | Quit::Stopping(_)) {
             self.quit_dialog(ctx);

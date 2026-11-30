@@ -840,10 +840,10 @@ impl App {
                             .frame(false)
                             .min_size(egui::vec2(190.0, 28.0)),
                     )
-                    .on_hover_text(t("Restore the default settings. Bookmarks, connections, backup, terminal profiles and default apps are kept."))
+                    .on_hover_text(t("Choose which settings go back to their defaults. Bookmarks are kept unless you choose them."))
                     .clicked()
                 {
-                    self.confirm_reset = true;
+                    self.ask_reset();
                 }
             });
             let (sep, _) = ui.allocate_exact_size(egui::vec2(1.0, h), egui::Sense::hover());
@@ -1860,43 +1860,77 @@ impl App {
         changed
     }
 
+    /// Reset to defaults: which parts, asked first.
+    pub(super) fn ask_reset(&mut self) {
+        use crate::config::Part;
+        let chosen = Part::ALL.into_iter().filter(|p| p.reset_by_default()).collect();
+        self.parts_dialog = Some(PartsDialog { kind: PartsKind::Reset, offered: Part::ALL.to_vec(), chosen });
+    }
+
+    /// Export settings: which parts, asked first; then where.
     pub(super) fn export_settings(&mut self) {
+        use crate::config::Part;
+        self.parts_dialog = Some(PartsDialog { kind: PartsKind::Export, offered: Part::ALL.to_vec(), chosen: Part::ALL.to_vec() });
+    }
+
+    pub(super) fn export_parts(&mut self, parts: &[crate::config::Part]) {
         if let Some(p) = rfd::FileDialog::new().set_file_name("matrix_finder-settings.json").save_file() {
-            match self.cfg.export_to(&p, false) {
+            match self.cfg.export_parts(&p, parts) {
                 Ok(()) => self.toast(format!("{} {}", t("Exported to"), p.display()), false),
                 Err(e) => self.toast(e, true),
             }
         }
     }
 
-    /// Pick a settings file; replacing the settings with it is asked first.
+    /// Pick a settings file; which of its parts replace the current ones is asked first.
     pub(super) fn import_settings(&mut self) {
         if let Some(p) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
             self.ask_import_settings(p);
         }
     }
 
-    fn ask_import_settings(&mut self, path: PathBuf) {
-        match Settings::import_from(&path) {
-            Ok(s) => self.show_dialog(Dialog::ImportSettings { path, settings: Box::new(s) }, false),
-            Err(e) => self.toast(e, true),
+    pub(super) fn ask_import_settings(&mut self, path: PathBuf) {
+        match Settings::import_with_parts(&path) {
+            Ok((settings, parts)) => {
+                self.parts_dialog = Some(PartsDialog { kind: PartsKind::Import { path, settings: Box::new(settings) }, chosen: parts.clone(), offered: parts });
+            }
+            Err(e) => self.toast(format!("{}: {}", t("Settings not imported"), t(&e)), true),
         }
     }
 
-    /// Replace the settings with imported ones, after keeping a copy of the current ones.
-    /// Without that copy nothing is replaced.
-    pub(super) fn import_confirmed(&mut self, settings: Settings) {
-        // The open tabs too, as they are now.
+    /// Keep a copy of the settings as they are now (open tabs included), before a reset
+    /// or an import changes them. `None` (and a message) when it could not be kept.
+    fn copy_before(&mut self, what: &str) -> Option<PathBuf> {
         self.save_cfg();
-        match self.store.backup_before_import(&self.cfg) {
-            Ok(copy) => {
-                self.cfg = settings;
-                let ctx = self.egui_ctx.clone();
-                self.apply_cfg(&ctx);
-                self.save_cfg();
-                self.toast(format!("{} {}", t("Settings imported. The previous settings are kept in"), copy.display()), false);
+        match self.store.keep_copy(&self.cfg, what) {
+            Ok(copy) => Some(copy),
+            Err(e) => {
+                self.toast(format!("{}: {e}", t("Nothing was changed: the current settings could not be backed up")), true);
+                None
             }
-            Err(e) => self.toast(format!("{}: {e}", t("Settings not imported: the current settings could not be backed up")), true),
         }
+    }
+
+    /// Reset the `parts` chosen to their defaults, after keeping a copy of the current
+    /// settings. Without that copy nothing is reset.
+    pub(super) fn reset_confirmed(&mut self, ctx: &egui::Context, parts: &[crate::config::Part]) {
+        let Some(copy) = self.copy_before("before-reset") else { return };
+        self.cfg.reset_parts(parts);
+        self.set_theme(ctx, &self.cfg.theme.clone());
+        self.apply_cfg(ctx);
+        self.save_cfg();
+        self.toast(format!("{} {}", t("Settings reset to defaults. The previous settings are kept in"), copy.display()), false);
+    }
+
+    /// Replace the `parts` chosen with imported ones, after keeping a copy of the current
+    /// settings. Without that copy nothing is replaced.
+    pub(super) fn import_confirmed(&mut self, settings: Settings, parts: &[crate::config::Part]) {
+        let Some(copy) = self.copy_before("before-import") else { return };
+        self.cfg.import_parts(&settings, parts);
+        let ctx = self.egui_ctx.clone();
+        self.set_theme(&ctx, &self.cfg.theme.clone());
+        self.apply_cfg(&ctx);
+        self.save_cfg();
+        self.toast(format!("{} {}", t("Settings imported. The previous settings are kept in"), copy.display()), false);
     }
 }

@@ -40,12 +40,7 @@ impl App {
                 ui.separator();
                 if ui.button(t("Export settings…")).clicked() {
                     ui.close_kind(egui::UiKind::Menu);
-                    if let Some(p) = rfd::FileDialog::new().set_file_name("matrix_finder-settings.json").save_file() {
-                        match self.cfg.export_to(&p, false) {
-                            Ok(()) => self.toast(format!("{} {}", t("Exported to"), p.display()), false),
-                            Err(e) => self.toast(e, true),
-                        }
-                    }
+                    self.export_settings();
                 }
                 if ui.button(t("Import settings…")).clicked() {
                     ui.close_kind(egui::UiKind::Menu);
