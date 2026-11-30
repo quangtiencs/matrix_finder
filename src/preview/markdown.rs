@@ -317,7 +317,9 @@ pub fn markdown_ui(ui: &mut egui::Ui, blocks: &[MdBlock], theme: &Theme) {
                     ui.add_space(12.0 + *depth as f32 * 18.0);
                     ui.label(egui::RichText::new(marker).color(theme.accent));
                     let w = ui.available_width();
-                    ui.label(spans_job(spans, 14.0, theme, theme.text, w));
+                    // A label in a row does not wrap by itself: a long item would widen
+                    // the page (or the update notice) instead of going on to new lines.
+                    ui.add(egui::Label::new(spans_job(spans, 14.0, theme, theme.text, w)).wrap());
                 });
             }
             MdBlock::Code { lines, bg } => {
@@ -337,19 +339,28 @@ pub fn markdown_ui(ui: &mut egui::Ui, blocks: &[MdBlock], theme: &Theme) {
                 ui.add_space(6.0);
             }
             MdBlock::Table { rows, has_header } => {
-                egui::Grid::new(ui.next_auto_id()).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
-                    for (i, row) in rows.iter().enumerate() {
-                        for cell in row {
-                            let mut c = cell.clone();
-                            if i == 0 && *has_header {
-                                for s in &mut c {
-                                    s.bold = true;
+                // Long cells wrap so that the table fits the page; one with too many
+                // columns for it scrolls sideways, like code. A table wider than its
+                // page once pushed Quick View out of its place.
+                let cols = rows.iter().map(Vec::len).max().unwrap_or(1).max(1) as f32;
+                let cell_w = ((width - 14.0 * (cols - 1.0)) / cols).clamp(120.0, 400.0);
+                egui::ScrollArea::horizontal().id_salt(ui.next_auto_id()).max_width(width).show(ui, |ui| {
+                    egui::Grid::new(ui.next_auto_id()).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
+                        for (i, row) in rows.iter().enumerate() {
+                            for cell in row {
+                                let mut c = cell.clone();
+                                if i == 0 && *has_header {
+                                    for s in &mut c {
+                                        s.bold = true;
+                                    }
                                 }
+                                // Laid out here: a label in a grid would not wrap it.
+                                let galley = ui.fonts_mut(|f| f.layout_job(spans_job(&c, 13.5, theme, theme.text, cell_w)));
+                                ui.label(galley);
                             }
-                            ui.label(spans_job(&c, 13.5, theme, theme.text, 400.0));
+                            ui.end_row();
                         }
-                        ui.end_row();
-                    }
+                    });
                 });
                 ui.add_space(6.0);
             }

@@ -339,12 +339,17 @@ impl App {
             // An empty list (a filter that matches nothing) has nothing to preview.
             self.quick = None;
         }
+        // Drawn in a place of its own, which the panel then takes whole: whatever a
+        // preview lays out (a table too wide), the panel keeps its size and the file
+        // list its place.
+        let rect = ui.available_rect_before_wrap();
+        let mut place = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(*ui.layout()));
         egui::Frame::NONE
             .fill(th.bg)
             .corner_radius((th.radius * 2).max(4))
             .stroke(egui::Stroke::new(1.0_f32, th.border))
             .inner_margin(egui::Margin::same(12))
-            .show(ui, |ui| {
+            .show(&mut place, |ui| {
                 // Fixed size: previews never resize the panel.
                 let size = ui.available_size();
                 ui.set_min_size(size);
@@ -359,6 +364,7 @@ impl App {
                     }
                 }
             });
+        ui.allocate_rect(rect, egui::Sense::hover());
         if let Some(file) = self.quick.as_mut().and_then(|q| q.take_password_request()) {
             self.ask_archive_password(file, AfterPassword::Preview);
         }

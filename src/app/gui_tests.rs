@@ -4023,6 +4023,36 @@ fn quick_view_stress() {
     println!("STRESS ok {} ms, peak {peak} MB: {}", t0.elapsed().as_millis(), status.chars().take(110).collect::<String>());
 }
 
+/// A Markdown table wider than Quick View wraps its cells (or scrolls): it pushed the
+/// file list over the panel once, leaving nothing of the preview to see.
+#[test]
+#[ignore]
+fn quick_view_keeps_its_place_beside_a_wide_table() {
+    let d = demo_env();
+    let dir = demo_root().join("wide-table");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let long = "a long cell that goes on and on, ".repeat(6);
+    std::fs::write(dir.join("wide.md"), format!("# Wide\n\n| Kind | Where | Content |\n|---|---|---|\n| one | {long} | {long} |\n")).unwrap();
+    let many: String = (0..30).map(|k| format!("| c{k} ")).collect();
+    let rule: String = (0..30).map(|_| "|---").collect();
+    std::fs::write(dir.join("many.md"), format!("{many}|\n{rule}|\n{many}|\n")).unwrap();
+    let mut cfg = settings("Breeze Light", &d);
+    cfg.quick_view = true;
+    cfg.quick_view_frac = 0.62;
+    let mut h = app_harness(&cfg, "gnome");
+    h.state_mut().shot_pane(0, &dir, None);
+    settle(&mut h, 3);
+    for name in ["wide.md", "many.md"] {
+        h.state_mut().panes[0].tab_mut().select_name(name);
+        wait_until(&mut h, 10.0, |a| a.quick.as_ref().is_some_and(|q| q.is_ready() && q.name == name));
+        settle(&mut h, 4);
+        let row = h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().as_deref() == Some(name)).rect();
+        let panel_left = W * (1.0 - 0.62);
+        assert!(row.right() < panel_left, "{name}: the file list stays left of Quick View: {row:?}");
+    }
+}
+
 /// Looks through a folder of sample files (`MATRIX_FINDER_SAMPLES`) as Quick View would,
 /// writing each preview to `MATRIX_FINDER_SAMPLES_OUT` and printing how it loaded.
 #[test]
@@ -6624,8 +6654,9 @@ fn dialogs_open_centred_and_the_update_notice_keeps_its_width() {
     h.state_mut().show_about = false;
     // Release notes as published: their Install section (a long command) is left out.
     let notes_src = format!(
-        "Clearer text.\n\n## Install\n\n```bash\ncurl -fsSL https://example.com/{}/install.sh | bash\n```\n\n## Changes\n\n- **Inter** is the new interface font.\n- Dialogs open centred.\n\n```bash\nmake {}\n```\n",
+        "Clearer text.\n\n## Install\n\n```bash\ncurl -fsSL https://example.com/{}/install.sh | bash\n```\n\n## Changes\n\n- **Inter** is the new interface font.\n- Dialogs open centred.\n- **A long change**: {}\n\n```bash\nmake {}\n```\n",
         "x".repeat(200),
+        "a change told in many words, ".repeat(12),
         "y".repeat(200)
     );
     let r = crate::system::update::Release {
