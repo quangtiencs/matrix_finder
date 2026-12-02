@@ -51,6 +51,67 @@ impl TerminalKind {
             vec![BuiltIn, Native, Ghostty, GnomeTerminal, Konsole, Alacritty, Kitty, WezTerm, Custom]
         }
     }
+
+    /// Whether the terminal is on this computer (the built-in one, the OS default and a
+    /// custom command always are), so Settings offers only those.
+    pub fn is_installed(self) -> bool {
+        use TerminalKind::*;
+        match self {
+            BuiltIn | Native | Custom => true,
+            // Started by bundle name with `open`, so the app is all that is needed.
+            Ghostty | ITerm2 if cfg!(target_os = "macos") => self.mac_app().is_some(),
+            ITerm2 => false,
+            PowerShell => which("pwsh") || which("powershell"),
+            // `wt` is an app execution alias, which is not a regular file.
+            WindowsTerminal => {
+                which("wt")
+                    || std::env::var_os("LOCALAPPDATA").is_some_and(|d| std::fs::symlink_metadata(Path::new(&d).join("Microsoft\\WindowsApps\\wt.exe")).is_ok())
+            }
+            _ => self.program().is_some(),
+        }
+    }
+
+    /// The app bundle of a macOS terminal, in /Applications or ~/Applications.
+    fn mac_app(self) -> Option<std::path::PathBuf> {
+        let name = match self {
+            TerminalKind::Ghostty => "Ghostty",
+            TerminalKind::ITerm2 => "iTerm",
+            TerminalKind::Alacritty => "Alacritty",
+            TerminalKind::Kitty => "kitty",
+            TerminalKind::WezTerm => "WezTerm",
+            _ => return None,
+        };
+        [Some(std::path::PathBuf::from("/Applications")), dirs::home_dir().map(|h| h.join("Applications"))]
+            .into_iter()
+            .flatten()
+            .map(|d| d.join(format!("{name}.app")))
+            .find(|p| p.is_dir())
+    }
+
+    /// The command-line program of a terminal: on PATH or where package managers put
+    /// it, else (macOS) inside its app bundle, since an app started from the Dock does
+    /// not get the shell's PATH.
+    fn program(self) -> Option<std::path::PathBuf> {
+        let name = match self {
+            TerminalKind::Ghostty => "ghostty",
+            TerminalKind::Alacritty => "alacritty",
+            TerminalKind::Kitty => "kitty",
+            TerminalKind::WezTerm => "wezterm",
+            TerminalKind::Konsole => "konsole",
+            TerminalKind::GnomeTerminal => "gnome-terminal",
+            _ => return None,
+        };
+        crate::util::find_tool(name).or_else(|| {
+            let exe = self.mac_app().filter(|_| cfg!(target_os = "macos"))?.join("Contents/MacOS").join(name);
+            exe.is_file().then_some(exe)
+        })
+    }
+
+    /// The program to run for this terminal (its bare name when it was not found, so
+    /// the error names it).
+    fn program_or_name(self, name: &str) -> String {
+        self.program().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| name.to_string())
+    }
 }
 
 /// A saved way to open a terminal: which app, which shell, and a startup script.
@@ -250,7 +311,7 @@ pub fn open_terminal_with(kind: TerminalKind, custom: &str, dir: &Path, run: Opt
             spawn(command(prog, args, dir))
         }
         TerminalKind::Ghostty if cfg!(target_os = "macos") => spawn(command("open", &with(sv(&["-na", "Ghostty", "--args", &wd]), &["-e"]), dir)),
-        TerminalKind::Ghostty => spawn(command("ghostty", &with(sv(&[&wd]), &["-e"]), dir)),
+        TerminalKind::Ghostty => spawn(command(&kind.program_or_name("ghostty"), &with(sv(&[&wd]), &["-e"]), dir)),
         TerminalKind::ITerm2 => match &run {
             None => spawn(command("open", &sv(&["-a", "iTerm", &d]), dir)),
             Some(r) => {
@@ -268,11 +329,11 @@ pub fn open_terminal_with(kind: TerminalKind, custom: &str, dir: &Path, run: Opt
             };
             spawn(command("cmd", &args, dir))
         }
-        TerminalKind::Alacritty => spawn(command("alacritty", &with(sv(&["--working-directory", &d]), &["-e"]), dir)),
-        TerminalKind::Kitty => spawn(command("kitty", &with(sv(&["--directory", &d]), &[]), dir)),
-        TerminalKind::WezTerm => spawn(command("wezterm", &with(sv(&["start", "--cwd", &d]), &["--"]), dir)),
-        TerminalKind::Konsole => spawn(command("konsole", &with(sv(&["--workdir", &d]), &["-e"]), dir)),
-        TerminalKind::GnomeTerminal => spawn(command("gnome-terminal", &with(sv(&[&wd]), &["--"]), dir)),
+        TerminalKind::Alacritty => spawn(command(&kind.program_or_name("alacritty"), &with(sv(&["--working-directory", &d]), &["-e"]), dir)),
+        TerminalKind::Kitty => spawn(command(&kind.program_or_name("kitty"), &with(sv(&["--directory", &d]), &[]), dir)),
+        TerminalKind::WezTerm => spawn(command(&kind.program_or_name("wezterm"), &with(sv(&["start", "--cwd", &d]), &["--"]), dir)),
+        TerminalKind::Konsole => spawn(command(&kind.program_or_name("konsole"), &with(sv(&["--workdir", &d]), &["-e"]), dir)),
+        TerminalKind::GnomeTerminal => spawn(command(&kind.program_or_name("gnome-terminal"), &with(sv(&[&wd]), &["--"]), dir)),
         TerminalKind::Native => native_terminal(dir, run),
     }
 }
@@ -436,6 +497,14 @@ pub fn reveal(path: &Path) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn always_offered_terminals_count_as_installed() {
+        for k in [TerminalKind::BuiltIn, TerminalKind::Native, TerminalKind::Custom] {
+            assert!(k.is_installed(), "{k:?}");
+        }
+        assert!(!TerminalKind::ITerm2.is_installed() || cfg!(target_os = "macos"));
+    }
 
     #[test]
     fn links_open_in_the_browser_and_profile() {
