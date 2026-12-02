@@ -1693,7 +1693,9 @@ impl App {
         };
         field_row(ui, &t("Terminal"), &mut |ui| {
             egui::ComboBox::from_id_salt(("term-kind", i)).width(field_w).selected_text(p.terminal.label()).show_ui(ui, |ui| {
-                for k in TerminalKind::available() {
+                // Only the terminals on this computer, plus the profile's own choice if it is not.
+                let current = p.terminal;
+                for k in TerminalKind::available().into_iter().filter(|&k| k == current || k.is_installed()) {
                     changed |= ui.selectable_value(&mut p.terminal, k, k.label()).changed();
                 }
             });
