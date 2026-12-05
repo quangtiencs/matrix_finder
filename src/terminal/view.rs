@@ -456,6 +456,12 @@ impl TermSession {
         *self.term.lock().mode()
     }
 
+    /// How many lines the view is scrolled back into the history (for tests).
+    #[cfg(test)]
+    pub fn display_offset(&self) -> usize {
+        self.term.lock().grid().display_offset()
+    }
+
     pub fn is_idle(&self) -> bool {
         self.exited.is_none() && self.foreground_pid().is_none() && !self.term.lock().mode().contains(TermMode::ALT_SCREEN)
     }
@@ -1094,10 +1100,13 @@ impl TermSession {
                     self.write(t.into_bytes());
                     typed = true;
                 }
-                // An empty one: the input method was dismissed.
+                // An empty one: the input method was dismissed, or nothing is composed.
+                // That is not typing: on Wayland one comes after every IME cursor move,
+                // which egui sends on any input (a mouse wheel too), and jumping to the
+                // bottom then would undo each scroll into the history.
                 egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
+                    typed |= !text.is_empty();
                     self.preedit = text;
-                    typed = true;
                 }
                 egui::Event::Ime(egui::ImeEvent::Commit(t)) => {
                     self.preedit.clear();
