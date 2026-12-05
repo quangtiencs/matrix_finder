@@ -1236,6 +1236,43 @@ fn default_apps_choose_and_reset() {
     assert!(Settings::load().default_apps.is_empty());
 }
 
+/// The mouse wheel scrolls into the history and stays there, though an input method
+/// answers each IME cursor move with an empty preedit (GNOME on Wayland does).
+#[test]
+#[ignore]
+fn terminal_wheel_scrolls_back_with_an_input_method() {
+    let d = demo_env();
+    let mut h = app_harness(&settings("Breeze Light", &d), "gnome");
+    let term = h.state_mut().shot_terminal(&d.home, None, None);
+    term_type(&mut h, 0, term, "seq 1 300\n");
+    let offset = |app: &App| app.panes[0].tab().term.as_ref().map_or(0, |t| t.display_offset());
+    assert_eq!(offset(h.state()), 0);
+    let r = window_rect(&h, 0);
+    move_to(&mut h, r.center());
+    for _ in 0..3 {
+        push(
+            &mut h,
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, 1.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            },
+        );
+        h.step();
+        // What winit hands over on Wayland after egui moved the IME cursor area.
+        push(&mut h, Event::Ime(egui::ImeEvent::Preedit { text: String::new(), active_range_chars: None }));
+        h.step();
+    }
+    settle(&mut h, 3);
+    assert_eq!(offset(h.state()), 9, "three notches of three lines each");
+    // Composing text (Telex, Pinyin…) does go back to the prompt, like typing.
+    push(&mut h, Event::Ime(egui::ImeEvent::Preedit { text: "a".into(), active_range_chars: None }));
+    settle(&mut h, 2);
+    assert_eq!(offset(h.state()), 0);
+}
+
 /// Colour themes and fonts through the Settings tab, as a user would pick them.
 #[test]
 #[ignore]
